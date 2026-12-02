@@ -57,4 +57,5 @@ async function handler(req: NextRequest, { params }: { params: Promise<{ path: s
 export const GET = handler;
 export const POST = handler;
 export const PATCH = handler;
+export const PUT = handler;
 export const DELETE = handler;

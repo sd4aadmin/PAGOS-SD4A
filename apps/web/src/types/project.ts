@@ -42,3 +42,42 @@ export const STATUS_COLORS: Record<ProjectStatus, string> = {
   FINISHED:        "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300",
   DELIVERED:       "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300",
 };
+
+/** Ítem del checklist de avance de un proyecto (o de la plantilla: sin responsable/horas/fecha). */
+export interface ChecklistItem {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  weight: string | number;
+  sort_order: number;
+  active: boolean;
+  responsible_id?: string | null;
+  responsible_name?: string | null;
+  estimated_hours?: string | number | null;
+  target_date?: string | null;
+  percent?: string | number;      // derivado en fases con subfases
+  is_leaf?: boolean;
+}
+
+/** `weights_ok`: clave "root" = fases; las demás son el id del padre. */
+export interface Checklist {
+  items: ChecklistItem[];
+  total: string | number | null;
+  weights_ok: Record<string, boolean>;
+}
+
+export interface ChecklistHistoryEntry {
+  id: string;
+  item_id: string;
+  item_name: string | null;
+  user_name: string | null;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  created_at: string;
+}
+
+export interface EngineerOption {
+  id: string;
+  name: string;
+}

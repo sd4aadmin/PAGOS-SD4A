@@ -15,6 +15,7 @@ import { ConfirmDeleteModal } from "@/components/ui/ConfirmDeleteModal";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
 import FilesSection from "@/components/files/FilesSection";
 import { ChangesSection } from "@/components/projects/ChangesSection";
+import { ProgressTab } from "@/components/progress/ProgressTab";
 import { cn } from "@/lib/utils";
 
 const COP = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", minimumFractionDigits: 0 });
@@ -35,6 +36,7 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
   const [editDates, setEditDates] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [estimatedDate, setEstimatedDate] = useState("");
+  const [tab, setTab] = useState<"resumen" | "avance">("resumen");
 
   const isAdmin = role === "ADMIN";
   const canEdit = role === "ADMIN" || role === "ENGINEER";
@@ -203,6 +205,35 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
         </div>
       </div>
 
+      {/* ── Pestañas (solo administrador) ── */}
+      {isAdmin && (
+        <div role="tablist" aria-label="Secciones del proyecto" className="flex gap-1 border-b border-border">
+          {([["resumen", "Resumen"], ["avance", "Avance"]] as const).map(([id, label]) => (
+            <button
+              key={id} role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls={`panel-${id}`}
+              onClick={() => setTab(id)}
+              className={cn(
+                "px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-colors",
+                tab === id ? "border-[#0A7881] text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isAdmin && tab === "avance" ? (
+        <div role="tabpanel" id="panel-avance" aria-labelledby="tab-avance">
+          <ProgressTab
+            projectId={project.id}
+            projectCode={project.code}
+            status={project.status}
+            onChanged={() => load(true)}
+          />
+        </div>
+      ) : (
+      <>
       {/* ── Fechas y datos ── */}
       <div className="bg-card border border-border rounded-2xl p-5 card-elevated">
         <div className="flex items-center justify-between mb-4">
@@ -334,7 +365,9 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
           </div>
           <span className="text-2xl font-black text-foreground w-16 text-right">{project.progress}%</span>
         </div>
-        <p className="text-xs text-muted-foreground">Se actualiza solo según el estado del proyecto.</p>
+        <p className="text-xs text-muted-foreground">
+          {role === "CLIENT" ? "Avance total del proyecto." : "Se actualiza solo según el estado del proyecto."}
+        </p>
       </div>
 
       {/* ── Ingeniero asignado (admin only) ── */}
@@ -365,6 +398,9 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
           </h3>
           <ActivityTimeline projectId={project.id} />
         </div>
+      )}
+
+      </>
       )}
 
       {confirmDelete && project && (
