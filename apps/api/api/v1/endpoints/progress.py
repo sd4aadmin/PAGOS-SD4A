@@ -1,0 +1,279 @@
+"""Checklist de avance ponderado: plantilla base y checklist de cada proyecto (solo ADMIN).
+
+Los cambios del checklist se auditan en `project_progress_history`, nunca en `activity_logs`
+(el cliente puede leer la actividad de su proyecto). Cada cambio recalcula `projects.progress_checklist`.
+"""
+import uuid
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.session import get_db
+from deps import require_roles
+from models.user import User, Role
+from models.project import Project
+from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory
+from schemas.progress import (
+    WeightsUpdate, TemplateItemCreate, TemplateItemPatch, ProjectItemCreate, ItemPatch,
+    TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut,
+)
+from core.progress_calc import Node, compute, is_leaf
+from core.progress_service import copy_template_to_project, recalc_project, log_change
+from core.project_status import canonical_status
+
+router = APIRouter(tags=["progress"])
+
+ADMIN = Depends(require_roles(Role.ADMIN))
+
+
+def _key(parent_id: str | None) -> str:
+    return "root" if parent_id is None else parent_id
+
+
+def _weights_ok_out(weights_ok: dict) -> dict[str, bool]:
+    return {_key(k): v for k, v in weights_ok.items()}
+
+
+def _fmt(value) -> str:
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
+def _check_new_weights(siblings, body: WeightsUpdate) -> dict[str, Decimal]:
+    """Valida que `body` cubra exactamente a los hermanos activos y sume 100."""
+    expected = {s.id for s in siblings if s.active}
+    given = [w.id for w in body.weights]
+    if len(given) != len(set(given)) or set(given) != expected:
+        raise HTTPException(status_code=400, detail="Los pesos deben cubrir exactamente los ítems activos de este nivel")
+    total = sum((w.weight for w in body.weights), Decimal("0"))
+    if total != Decimal("100"):
+        raise HTTPException(status_code=400, detail=f"Los pesos de este nivel deben sumar 100 (suman {_fmt(total.normalize())})")
+    return {w.id: w.weight for w in body.weights}
+
+
+# ─── PLANTILLA ────────────────────────────────────────────────────────────────
+
+async def _template_items(db: AsyncSession) -> list[ProgressTemplateItem]:
+    return list((await db.execute(
+        select(ProgressTemplateItem).order_by(ProgressTemplateItem.sort_order, ProgressTemplateItem.name)
+    )).scalars().all())
+
+
+def _template_out(item: ProgressTemplateItem) -> TemplateItemOut:
+    return TemplateItemOut(id=item.id, parent_id=item.parent_id, name=item.name, weight=item.weight,
+                           sort_order=item.sort_order, active=item.active)
+
+
+@router.get("/progress/template", response_model=TemplateOut)
+async def get_template(db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    items = await _template_items(db)
+    result = compute([Node(i.id, i.parent_id, Decimal(i.weight), 0, i.active) for i in items])
+    return TemplateOut(items=[_template_out(i) for i in items], weights_ok=_weights_ok_out(result.weights_ok))
+
+
+@router.post("/progress/template/items", response_model=TemplateItemOut, status_code=status.HTTP_201_CREATED)
+async def add_template_item(body: TemplateItemCreate, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    items = await _template_items(db)
+    if body.parent_id is not None:
+        parent = next((i for i in items if i.id == body.parent_id), None)
+        if parent is None or parent.parent_id is not None:
+            raise HTTPException(status_code=400, detail="El padre debe ser una fase de la plantilla")
+    order = max((i.sort_order for i in items if i.parent_id == body.parent_id), default=0) + 1
+    item = ProgressTemplateItem(id=str(uuid.uuid4()), parent_id=body.parent_id, name=body.name.strip(),
+                                weight=Decimal("0"), sort_order=order, active=True)
+    db.add(item)
+    await db.commit()
+    return _template_out(item)
+
+
+@router.patch("/progress/template/items/{item_id}", response_model=TemplateItemOut)
+async def patch_template_item(item_id: str, body: TemplateItemPatch, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    item = (await db.execute(select(ProgressTemplateItem).where(ProgressTemplateItem.id == item_id))).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status_code=404, detail="Ítem de plantilla no encontrado")
+    if body.name is not None:
+        item.name = body.name.strip()
+    if body.active is not None:
+        item.active = body.active
+    await db.commit()
+    return _template_out(item)
+
+
+@router.put("/progress/template/weights", response_model=TemplateOut)
+async def put_template_weights(body: WeightsUpdate, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    items = await _template_items(db)
+    siblings = [i for i in items if i.parent_id == body.parent_id]
+    new = _check_new_weights(siblings, body)
+    for item in siblings:
+        if item.id in new:
+            item.weight = new[item.id]
+    await db.commit()
+    result = compute([Node(i.id, i.parent_id, Decimal(i.weight), 0, i.active) for i in items])
+    return TemplateOut(items=[_template_out(i) for i in items], weights_ok=_weights_ok_out(result.weights_ok))
+
+
+# ─── CHECKLIST DE UN PROYECTO ─────────────────────────────────────────────────
+
+async def _project_locked(db: AsyncSession, project_id: str) -> Project:
+    project = (await db.execute(
+        select(Project).where(Project.id == project_id).with_for_update()
+    )).scalar_one_or_none()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+    return project
+
+
+async def _project_items(db: AsyncSession, project_id: str) -> list[ProjectProgressItem]:
+    return list((await db.execute(
+        select(ProjectProgressItem).where(ProjectProgressItem.project_id == project_id)
+        .order_by(ProjectProgressItem.sort_order, ProjectProgressItem.name)
+    )).scalars().all())
+
+
+async def _checklist_out(db: AsyncSession, project_id: str) -> ChecklistOut:
+    items = await _project_items(db, project_id)
+    nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
+    result = compute(nodes)
+    ids = {i.responsible_id for i in items if i.responsible_id}
+    names = {}
+    if ids:
+        names = dict((await db.execute(select(User.id, User.name).where(User.id.in_(ids)))).all())
+    out = [
+        ItemOut(
+            id=i.id, parent_id=i.parent_id, name=i.name, weight=i.weight, sort_order=i.sort_order, active=i.active,
+            responsible_id=i.responsible_id, responsible_name=names.get(i.responsible_id),
+            estimated_hours=i.estimated_hours, target_date=i.target_date,
+            percent=result.percents.get(i.id, Decimal(i.percent)), is_leaf=is_leaf(i.id, nodes),
+        )
+        for i in items
+    ]
+    return ChecklistOut(items=out, total=result.total, weights_ok=_weights_ok_out(result.weights_ok))
+
+
+@router.post("/projects/{project_id}/progress/activate", response_model=ChecklistOut)
+async def activate_progress(project_id: str, db: AsyncSession = Depends(get_db), user: User = ADMIN):
+    project = await _project_locked(db, project_id)
+    if canonical_status(project.status) not in ("PENDING_ADVANCE", "IN_PROGRESS"):
+        raise HTTPException(status_code=409, detail="Solo se puede activar el checklist en proyectos en Anticipo o En curso")
+    existing = (await db.execute(
+        select(func.count()).select_from(ProjectProgressItem).where(ProjectProgressItem.project_id == project_id)
+    )).scalar_one()
+    if existing:
+        raise HTTPException(status_code=409, detail="Este proyecto ya tiene el checklist activado")
+    if await copy_template_to_project(db, project_id) == 0:
+        raise HTTPException(status_code=400, detail="La plantilla no tiene fases activas")
+    await recalc_project(db, project_id)
+    await db.commit()
+    return await _checklist_out(db, project_id)
+
+
+@router.get("/projects/{project_id}/progress", response_model=ChecklistOut)
+async def get_progress(project_id: str, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    if (await db.execute(select(Project.id).where(Project.id == project_id))).scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+    return await _checklist_out(db, project_id)
+
+
+@router.post("/projects/{project_id}/progress/items", response_model=ItemOut, status_code=status.HTTP_201_CREATED)
+async def add_progress_item(project_id: str, body: ProjectItemCreate, db: AsyncSession = Depends(get_db), user: User = ADMIN):
+    await _project_locked(db, project_id)
+    items = await _project_items(db, project_id)
+    if not items:
+        raise HTTPException(status_code=409, detail="Activa primero el checklist de este proyecto")
+    if body.parent_id is not None:
+        parent = next((i for i in items if i.id == body.parent_id), None)
+        if parent is None or parent.parent_id is not None:
+            raise HTTPException(status_code=400, detail="El padre debe ser una fase del proyecto")
+    order = max((i.sort_order for i in items if i.parent_id == body.parent_id), default=0) + 1
+    item = ProjectProgressItem(id=str(uuid.uuid4()), project_id=project_id, template_item_id=None, parent_id=body.parent_id,
+                               name=body.name.strip(), weight=Decimal("0"), sort_order=order, active=True, percent=0)
+    db.add(item)
+    await db.flush()
+    await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id, field="created", old=None, new=item.name)
+    await recalc_project(db, project_id)
+    await db.commit()
+    out = await _checklist_out(db, project_id)
+    return next(i for i in out.items if i.id == item.id)
+
+
+@router.patch("/projects/{project_id}/progress/items/{item_id}", response_model=ItemOut)
+async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
+                              db: AsyncSession = Depends(get_db), user: User = ADMIN):
+    await _project_locked(db, project_id)
+    items = await _project_items(db, project_id)
+    item = next((i for i in items if i.id == item_id), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Ítem no encontrado")
+    sent = body.model_fields_set
+
+    if "percent" in sent and body.percent is not None:
+        nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
+        if not is_leaf(item.id, nodes):
+            raise HTTPException(status_code=400, detail="El avance de una fase con subfases se calcula solo; edita sus subfases")
+    if "responsible_id" in sent and body.responsible_id is not None:
+        engineer = (await db.execute(select(User).where(User.id == body.responsible_id))).scalar_one_or_none()
+        if engineer is None or engineer.role != Role.ENGINEER or not engineer.is_active:
+            raise HTTPException(status_code=400, detail="El responsable debe ser un ingeniero activo")
+
+    changes = []  # (campo, antes, después)
+    def apply(field: str, attr: str, new):
+        old = getattr(item, attr)
+        if old != new:
+            setattr(item, attr, new)
+            changes.append((field, old, new))
+
+    if body.name is not None:
+        apply("name", "name", body.name.strip())
+    if "responsible_id" in sent:
+        apply("responsible_id", "responsible_id", body.responsible_id)
+    if "estimated_hours" in sent:
+        apply("estimated_hours", "estimated_hours", body.estimated_hours)
+    if "target_date" in sent:
+        apply("target_date", "target_date", body.target_date)
+    if body.active is not None:
+        apply("active", "active", body.active)
+    if "percent" in sent and body.percent is not None:
+        apply("percent", "percent", body.percent)
+
+    for field, old, new in changes:
+        await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id, field=field,
+                         old=None if old is None else _fmt(old), new=None if new is None else _fmt(new))
+    await recalc_project(db, project_id)
+    await db.commit()
+    out = await _checklist_out(db, project_id)
+    return next(i for i in out.items if i.id == item_id)
+
+
+@router.put("/projects/{project_id}/progress/weights", response_model=ChecklistOut)
+async def put_progress_weights(project_id: str, body: WeightsUpdate, db: AsyncSession = Depends(get_db), user: User = ADMIN):
+    await _project_locked(db, project_id)
+    items = await _project_items(db, project_id)
+    siblings = [i for i in items if i.parent_id == body.parent_id]
+    new = _check_new_weights(siblings, body)
+    for item in siblings:
+        if item.id in new and Decimal(item.weight) != new[item.id]:
+            await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id, field="weight",
+                             old=_fmt(Decimal(item.weight)), new=_fmt(new[item.id]))
+            item.weight = new[item.id]
+    await recalc_project(db, project_id)
+    await db.commit()
+    return await _checklist_out(db, project_id)
+
+
+@router.get("/projects/{project_id}/progress/history", response_model=list[HistoryOut])
+async def progress_history(project_id: str, limit: int = 200, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    limit = max(1, min(limit, 500))
+    rows = (await db.execute(
+        select(ProjectProgressHistory, ProjectProgressItem.name, User.name)
+        .join(ProjectProgressItem, ProjectProgressItem.id == ProjectProgressHistory.item_id)
+        .outerjoin(User, User.id == ProjectProgressHistory.user_id)
+        .where(ProjectProgressHistory.project_id == project_id)
+        .order_by(ProjectProgressHistory.created_at.desc())
+        .limit(limit)
+    )).all()
+    return [
+        HistoryOut(id=h.id, item_id=h.item_id, item_name=item_name, user_name=user_name, field=h.field,
+                   old_value=h.old_value, new_value=h.new_value, created_at=h.created_at)
+        for h, item_name, user_name in rows
+    ]

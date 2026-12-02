@@ -56,6 +56,10 @@ class PgCase(unittest.TestCase):
         from main import app
 
         cls.engine, cls.SessionLocal, cls.text = engine, SessionLocal, text
+        cls._tokens = {}
+        from core import rate_limit
+        rate_limit._ip_attempts.clear()
+        rate_limit._account_attempts.clear()
 
         async def prepare():
             async with engine.begin() as c:
@@ -85,9 +89,12 @@ class PgCase(unittest.TestCase):
 
     @classmethod
     def login(cls, email: str) -> dict:
-        r = cls.client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
-        assert r.status_code == 200, r.text
-        return {"Authorization": "Bearer " + r.json()["access_token"]}
+        """Inicia sesión una sola vez por usuario y clase (cada login invalida el token anterior)."""
+        if email not in cls._tokens:
+            r = cls.client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+            assert r.status_code == 200, r.text
+            cls._tokens[email] = r.json()["access_token"]
+        return {"Authorization": "Bearer " + cls._tokens[email]}
 
     @classmethod
     def sql(cls, query: str, **params):
