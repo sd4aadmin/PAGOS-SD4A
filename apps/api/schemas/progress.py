@@ -82,3 +82,72 @@ class HistoryOut(BaseModel):
     old_value: str | None
     new_value: str | None
     created_at: datetime
+
+
+class PercentUpdate(BaseModel):
+    percent: int = Field(ge=0, le=100)
+
+
+class PercentOut(BaseModel):
+    item_id: str
+    percent: int
+    project_total: Decimal | None
+
+
+class CapacityUpdate(BaseModel):
+    weekly_hours: Decimal = Field(ge=1, le=80)
+
+
+class CapacityOut(BaseModel):
+    user_id: str
+    weekly_hours: Decimal
+
+
+class MineItemOut(BaseModel):
+    item_id: str
+    project_id: str
+    project_code: str
+    project_name: str
+    path: str                       # "Planos › Geometría"
+    percent: int
+    estimated_hours: Decimal | None
+    pending_hours: Decimal
+    target_date: date | None
+    overdue: bool
+
+
+class WeekLoadOut(BaseModel):
+    week_start: date
+    hours: Decimal
+    level: str
+
+
+class EngineerLoadOut(BaseModel):
+    user_id: str
+    name: str
+    weekly_capacity: Decimal
+    weeks: list[WeekLoadOut]
+    overdue_items: int
+
+
+class UnassignedOut(BaseModel):
+    project_code: str
+    missing: list[str]
+
+
+class BehindOut(BaseModel):
+    project_code: str
+    progress: int
+    expected: int
+
+
+class AlertsOut(BaseModel):
+    unassigned_projects: list[UnassignedOut]
+    overdue_count: int
+    behind_schedule: list[BehindOut]
+
+
+class WorkloadOut(BaseModel):
+    today: date
+    engineers: list[EngineerLoadOut]
+    alerts: AlertsOut

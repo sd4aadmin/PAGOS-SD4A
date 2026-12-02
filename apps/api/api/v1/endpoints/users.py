@@ -12,6 +12,8 @@ from core.config import settings
 import core.email as mailer
 import core.admin_notify as admin_notify
 from deps import get_current_user, require_roles
+from schemas.progress import CapacityUpdate, CapacityOut
+from models.progress import EngineerCapacity
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -222,3 +224,25 @@ async def delete_user(
     except Exception:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No se puede eliminar: el usuario tiene registros relacionados.")
+
+
+@router.put("/{user_id}/capacity", response_model=CapacityOut)
+async def set_capacity(
+    user_id: str,
+    body: CapacityUpdate,
+    db: AsyncSession = Depends(get_db),
+    _: User = AdminOnly,
+):
+    """Capacidad semanal (horas) de un ingeniero para el cálculo de carga. Sin fila = 40 h."""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuario no encontrado")
+    if user.role != Role.ENGINEER:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Solo los ingenieros tienen capacidad semanal")
+    row = (await db.execute(select(EngineerCapacity).where(EngineerCapacity.user_id == user_id))).scalar_one_or_none()
+    if row is None:
+        db.add(EngineerCapacity(user_id=user_id, weekly_hours=body.weekly_hours))
+    else:
+        row.weekly_hours = body.weekly_hours
+    await db.commit()
+    return CapacityOut(user_id=user_id, weekly_hours=body.weekly_hours)

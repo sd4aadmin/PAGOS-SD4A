@@ -4,7 +4,9 @@ Los cambios del checklist se auditan en `project_progress_history`, nunca en `ac
 (el cliente puede leer la actividad de su proyecto). Cada cambio recalcula `projects.progress_checklist`.
 """
 import uuid
+from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, func
@@ -14,14 +16,17 @@ from db.session import get_db
 from deps import require_roles
 from models.user import User, Role
 from models.project import Project
-from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory
+from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory, EngineerCapacity
 from schemas.progress import (
     WeightsUpdate, TemplateItemCreate, TemplateItemPatch, ProjectItemCreate, ItemPatch,
-    TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut,
+    TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut, PercentUpdate, PercentOut, MineItemOut,
+    WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change
 from core.project_status import canonical_status
+from core.progress_calc import display_progress
+from core.workload import WorkItem, compute_workload, DEFAULT_CAPACITY
 
 router = APIRouter(tags=["progress"])
 
@@ -277,3 +282,123 @@ async def progress_history(project_id: str, limit: int = 200, db: AsyncSession =
                    old_value=h.old_value, new_value=h.new_value, created_at=h.created_at)
         for h, item_name, user_name in rows
     ]
+
+
+# ─── INGENIERO: MIS ÍTEMS Y AVANCE ────────────────────────────────────────────
+
+LIVE_STATUSES = ("PENDING_ADVANCE", "IN_PROGRESS")   # solo estos proyectos cargan trabajo
+
+
+def _bogota_today() -> date:
+    return datetime.now(ZoneInfo("America/Bogota")).date()
+
+
+async def _live_leaf_rows(db: AsyncSession):
+    """Ítems hoja activos de proyectos vivos con checklist: [(item, project, path)]."""
+    rows = (await db.execute(
+        select(ProjectProgressItem, Project)
+        .join(Project, Project.id == ProjectProgressItem.project_id)
+        .order_by(Project.code, ProjectProgressItem.sort_order)
+    )).all()
+    by_project: dict[str, list[ProjectProgressItem]] = {}
+    projects: dict[str, Project] = {}
+    for item, project in rows:
+        by_project.setdefault(project.id, []).append(item)
+        projects[project.id] = project
+    out = []
+    for pid, items in by_project.items():
+        project = projects[pid]
+        if canonical_status(project.status) not in LIVE_STATUSES:
+            continue
+        nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
+        names = {i.id: i.name for i in items}
+        for i in items:
+            if i.active and is_leaf(i.id, nodes):
+                path = names[i.parent_id] + " › " + i.name if i.parent_id else i.name
+                out.append((i, project, path))
+    return out
+
+
+def _pending(item: ProjectProgressItem) -> Decimal:
+    if item.estimated_hours is None or item.percent >= 100:
+        return Decimal("0")
+    return Decimal(item.estimated_hours) * (100 - item.percent) / 100
+
+
+@router.get("/progress/mine", response_model=list[MineItemOut])
+async def my_items(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(Role.ENGINEER))):
+    today = _bogota_today()
+    return [
+        MineItemOut(
+            item_id=i.id, project_id=p.id, project_code=p.code, project_name=p.name, path=path, percent=i.percent,
+            estimated_hours=i.estimated_hours, pending_hours=_pending(i), target_date=i.target_date,
+            overdue=bool(i.target_date and i.target_date < today and i.percent < 100),
+        )
+        for i, p, path in await _live_leaf_rows(db) if i.responsible_id == user.id
+    ]
+
+
+@router.patch("/progress/items/{item_id}/percent", response_model=PercentOut)
+async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(require_roles(Role.ADMIN, Role.ENGINEER))):
+    found = (await db.execute(select(ProjectProgressItem.project_id).where(ProjectProgressItem.id == item_id))).scalar_one_or_none()
+    if found is None:
+        raise HTTPException(status_code=404, detail="Ítem no encontrado")
+    await _project_locked(db, found)
+    items = await _project_items(db, found)
+    item = next(i for i in items if i.id == item_id)
+    if user.role == Role.ENGINEER and item.responsible_id != user.id:
+        raise HTTPException(status_code=403, detail="Este ítem no está asignado a ti")
+    nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
+    if not item.active or not is_leaf(item.id, nodes):
+        raise HTTPException(status_code=400, detail="Solo se actualiza el avance de ítems activos sin subfases")
+    if item.percent != body.percent:
+        await log_change(db, project_id=found, item_id=item.id, user_id=user.id, field="percent",
+                         old=item.percent, new=body.percent)
+        item.percent = body.percent
+    total = await recalc_project(db, found)
+    await db.commit()
+    return PercentOut(item_id=item.id, percent=item.percent, project_total=total)
+
+
+# ─── CARGA DEL EQUIPO ─────────────────────────────────────────────────────────
+
+@router.get("/progress/workload", response_model=WorkloadOut)
+async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    weeks = max(1, min(weeks, 12))
+    today = _bogota_today()
+    engineers = (await db.execute(
+        select(User).where(User.role == Role.ENGINEER, User.is_active.is_(True)).order_by(User.name)
+    )).scalars().all()
+    active_ids = {e.id for e in engineers}
+    capacities = {c.user_id: Decimal(c.weekly_hours) for c in (await db.execute(select(EngineerCapacity))).scalars().all()}
+    caps = {e.id: capacities.get(e.id, DEFAULT_CAPACITY) for e in engineers}
+
+    work = []
+    for i, p, _path in await _live_leaf_rows(db):
+        # un responsable desactivado (o que ya no es ingeniero) cuenta como sin responsable
+        responsible = i.responsible_id if i.responsible_id in active_ids else None
+        work.append(WorkItem(
+            item_id=i.id, responsible_id=responsible, estimated_hours=i.estimated_hours, percent=i.percent,
+            target_date=i.target_date, project_code=p.code, project_status=canonical_status(p.status),
+            project_start=p.start_date, project_end=p.estimated_date,
+            progress=display_progress(p.progress_checklist, p.status),
+        ))
+    result = compute_workload(work, caps, today, weeks)
+    names = {e.id: e.name for e in engineers}
+    return WorkloadOut(
+        today=today,
+        engineers=[
+            EngineerLoadOut(user_id=e.user_id, name=names.get(e.user_id, e.user_id), weekly_capacity=e.weekly_capacity,
+                            overdue_items=e.overdue_items,
+                            weeks=[WeekLoadOut(week_start=w.week_start, hours=w.hours, level=w.level) for w in e.weeks])
+            for e in result.engineers
+        ],
+        alerts=AlertsOut(
+            unassigned_projects=[UnassignedOut(project_code=a.project_code, missing=list(a.missing))
+                                 for a in result.alerts.unassigned_projects],
+            overdue_count=result.alerts.overdue_count,
+            behind_schedule=[BehindOut(project_code=b.project_code, progress=b.progress, expected=b.expected)
+                             for b in result.alerts.behind_schedule],
+        ),
+    )
