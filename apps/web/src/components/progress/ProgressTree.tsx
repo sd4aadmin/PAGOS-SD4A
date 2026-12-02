@@ -23,6 +23,8 @@ interface Props {
   readOnlyFields?: ItemField[];
   /** Campos que no existen en este árbol (la plantilla no tiene responsable, horas, fecha ni %). */
   hiddenFields?: ItemField[];
+  /** El nombre se edita en la fila (plantilla). */
+  renamable?: boolean;
   /** Devuelven un mensaje de error del servidor, o null si salió bien. */
   onChange: (itemId: string, patch: ItemPatch) => Promise<string | null>;
   onSaveWeights: (parentId: string | null, weights: { id: string; weight: number }[]) => Promise<string | null>;
@@ -33,7 +35,7 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 export function ProgressTree({
-  items, engineers, weightsOk, readOnlyFields = [], hiddenFields = [], onChange, onSaveWeights, onAdd,
+  items, engineers, weightsOk, readOnlyFields = [], hiddenFields = [], renamable = false, onChange, onSaveWeights, onAdd,
 }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [levelError, setLevelError] = useState<Record<string, string>>({});
@@ -88,7 +90,15 @@ export function ProgressTree({
       <div key={item.id} className={"py-3 " + (depth ? "pl-4 sm:pl-8 border-l border-border ml-2" : "")}>
         <div className={"flex flex-wrap items-center gap-x-3 gap-y-2 " + (item.active ? "" : "opacity-50")}>
           <div className="min-w-[8rem] flex-1">
-            <p className={"text-sm font-semibold text-foreground " + (item.active ? "" : "line-through")}>{item.name}</p>
+            {renamable ? (
+              <input
+                defaultValue={item.name} key={`n-${item.id}-${item.name}`} maxLength={120} aria-label={`Nombre de ${item.name}`}
+                onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== item.name) patch(item, { name: v }); }}
+                className="w-full px-2 py-1 -ml-2 border border-transparent hover:border-border focus:border-[#0A7881] rounded-lg text-sm font-semibold text-foreground bg-transparent"
+              />
+            ) : (
+              <p className={"text-sm font-semibold text-foreground " + (item.active ? "" : "line-through")}>{item.name}</p>
+            )}
             {shown("percent") && (
               <div className="mt-1.5 flex items-center gap-2">
                 <div className="flex-1 bg-muted rounded-full h-2 overflow-hidden" role="progressbar"
