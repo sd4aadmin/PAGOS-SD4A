@@ -61,11 +61,10 @@ async def project_activity(
     if current_user.role == Role.CLIENT and proj.client_id != current_user.id:
         raise HTTPException(403, "Sin acceso a este proyecto")
 
-    q = (
-        select(ActivityLog)
-        .where(ActivityLog.project_id == project_id)
-        .order_by(desc(ActivityLog.created_at))
-        .limit(limit)
-    )
+    q = select(ActivityLog).where(ActivityLog.project_id == project_id)
+    if current_user.role == Role.CLIENT:
+        # El detalle del checklist de avance nunca llega al cliente, ni siquiera por el historial
+        q = q.where(~ActivityLog.action.like("PROGRESS\_%", escape="\\"))
+    q = q.order_by(desc(ActivityLog.created_at)).limit(limit)
     result = await db.execute(q)
     return result.scalars().all()

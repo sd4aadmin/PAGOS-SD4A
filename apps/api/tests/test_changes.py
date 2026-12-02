@@ -87,7 +87,8 @@ class _DbFalsa:
 
 def _proyecto(client_id="c1", total="1000000"):
     return SimpleNamespace(id="p1", code="SD4A-2026-001", name="Proyecto", client_id=client_id,
-                           total_value=Decimal(total), status="IN_PROGRESS", advance_percent=30, delivered_at=None)
+                           total_value=Decimal(total), status="IN_PROGRESS", advance_percent=30, delivered_at=None,
+                           progress_checklist=None)
 
 
 CLIENTE = SimpleNamespace(id="c1", email="cliente@example.com", name="Cliente")

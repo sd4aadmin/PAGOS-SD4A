@@ -13,7 +13,9 @@ from models.project import Project, ProjectMember, ProjectStatus
 from schemas.project import ProjectCreate, ProjectUpdate, ProjectOut, AddMemberBody
 from core.audit import log_action
 from core.permissions import admin_only_fields_touched
-from core.project_status import canonical_status, progress_for, is_fully_paid, confirmed_paid_total, refresh_project_status
+from core.project_status import canonical_status, is_fully_paid, confirmed_paid_total, refresh_project_status
+from core.progress_calc import display_progress
+from core.progress_service import copy_template_to_project, recalc_project
 from core.config import settings
 import asyncio
 import core.email as mailer
@@ -53,7 +55,7 @@ async def _build_out(project: Project, db: AsyncSession, paid=None) -> ProjectOu
         status=canonical_status(project.status),
         total_value=project.total_value,
         advance_percent=project.advance_percent,
-        progress=progress_for(project.status),  # fijo por estado: ya no se edita a mano
+        progress=display_progress(project.progress_checklist, project.status),  # checklist si está activo; si no, fijo por estado
         amount_paid=paid,
         fully_paid=is_fully_paid(project.total_value, paid),
         start_date=project.start_date,
@@ -151,6 +153,10 @@ async def create_project(
         engineer_profile_id=body.engineer_profile_id,
     )
     db.add(project)
+    # Los proyectos nuevos nacen con el checklist de avance activado (copia de la plantilla)
+    await db.flush()
+    await copy_template_to_project(db, project.id)
+    await recalc_project(db, project.id)
     await db.commit()
     await db.refresh(project)
     await log_action(db, "PROJECT_CREATED", f"Proyecto {code} creado: {body.name}",

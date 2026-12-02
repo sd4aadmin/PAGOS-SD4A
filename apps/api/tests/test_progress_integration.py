@@ -82,5 +82,54 @@ class ServiceTest(PgCase):
         self.assertEqual(self.sql("SELECT count(*) FROM project_progress_history WHERE project_id='p_del'")[0][0], 0)
 
 
+class ProjectProgressTest(PgCase):
+    def _get(self, project_id, headers):
+        return self.client.get(f"/api/v1/projects/{project_id}", headers=headers)
+
+    def test_un_proyecto_nuevo_nace_con_checklist_activado(self):
+        from unittest import mock
+        with mock.patch("core.email.fire"):
+            r = self.client.post("/api/v1/projects", headers=self.login("admin@example.com"),
+                                 json={"name": "Proyecto nuevo", "client_id": "cli", "total_value": 5000000, "advance_percent": 30})
+        self.assertEqual(r.status_code, 201, r.text)
+        body = r.json()
+        self.assertEqual(body["progress"], 0)
+        n = self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p", p=body["id"])[0][0]
+        self.assertEqual(n, 7)
+        self.assertEqual(self.sql("SELECT progress_checklist FROM projects WHERE id = :p", p=body["id"])[0][0], Decimal("0.00"))
+
+    def test_el_cliente_ve_el_avance_del_checklist_y_solo_las_claves_de_siempre(self):
+        from schemas.project import ProjectOut
+        self.make_project("p_c3", "SD4A-2026-094")
+        self.sql("UPDATE projects SET progress_checklist = 70 WHERE id = 'p_c3'")
+        r = self._get("p_c3", self.login("cliente@example.com"))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["progress"], 70)
+        self.assertEqual(set(r.json()), set(ProjectOut.model_fields))
+
+    def test_terminado_y_entregado_muestran_100_aunque_el_checklist_este_en_70(self):
+        self.make_project("p_c3b", "SD4A-2026-095", status="FINISHED")
+        self.sql("UPDATE projects SET progress_checklist = 70 WHERE id = 'p_c3b'")
+        self.assertEqual(self._get("p_c3b", self.login("cliente@example.com")).json()["progress"], 100)
+        self.sql("UPDATE projects SET status = 'DELIVERED' WHERE id = 'p_c3b'")
+        self.assertEqual(self._get("p_c3b", self.login("cliente@example.com")).json()["progress"], 100)
+
+    def test_sin_checklist_el_avance_sale_del_estado(self):
+        self.make_project("p_c3c", "SD4A-2026-096", status="IN_PROGRESS")
+        self.assertEqual(self._get("p_c3c", self.login("cliente@example.com")).json()["progress"], 50)
+
+    def test_la_actividad_del_proyecto_no_muestra_acciones_progress_al_cliente(self):
+        self.make_project("p_c3d", "SD4A-2026-097")
+        self.sql("INSERT INTO activity_logs (id, project_id, user_id, action, description) "
+                 "VALUES ('a1', 'p_c3d', 'adm', 'PROGRESS_UPDATED', 'detalle interno del checklist')")
+        self.sql("INSERT INTO activity_logs (id, project_id, user_id, action, description) "
+                 "VALUES ('a2', 'p_c3d', 'adm', 'PROJECT_UPDATED', 'cambio normal')")
+        r = self.client.get("/api/v1/activity/project/p_c3d", headers=self.login("cliente@example.com"))
+        self.assertEqual(r.status_code, 200, r.text)
+        acciones = [x["action"] for x in r.json()]
+        self.assertIn("PROJECT_UPDATED", acciones)
+        self.assertNotIn("PROGRESS_UPDATED", acciones)
+
+
 if __name__ == "__main__":
     unittest.main()
