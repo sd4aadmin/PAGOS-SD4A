@@ -289,6 +289,7 @@ async def delete_project(
     from models.activity_log import ActivityLog
     from models.deliverable import Deliverable
     from models.project_change import ProjectChange
+    from models.progress import ProjectProgressItem, ProjectProgressHistory
 
     code, name = project.code, project.name
 
@@ -304,6 +305,11 @@ async def delete_project(
     await db.execute(sql_delete(Payment).where(Payment.project_id == project_id))
     await db.execute(sql_delete(Deliverable).where(Deliverable.project_id == project_id))
     await db.execute(sql_delete(ProjectChange).where(ProjectChange.project_id == project_id))
+    await db.execute(sql_delete(ProjectProgressHistory).where(ProjectProgressHistory.project_id == project_id))
+    # hijos antes que padres: el borrado de ítems con padre propio no puede violar la llave foránea
+    await db.execute(sql_delete(ProjectProgressItem).where(
+        ProjectProgressItem.project_id == project_id, ProjectProgressItem.parent_id.is_not(None)))
+    await db.execute(sql_delete(ProjectProgressItem).where(ProjectProgressItem.project_id == project_id))
 
     await db.delete(project)
     await db.commit()

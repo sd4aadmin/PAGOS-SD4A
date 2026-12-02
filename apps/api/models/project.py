@@ -32,6 +32,8 @@ class Project(Base):
     total_value: Mapped[Decimal] = mapped_column("total_value", Numeric(18, 2), nullable=False)
     advance_percent: Mapped[int] = mapped_column("advance_percent", Integer, nullable=False)
     progress: Mapped[int] = mapped_column(Integer, default=0)
+    # Avance ponderado del checklist (None = checklist sin activar). Se recalcula en cada cambio de ítem.
+    progress_checklist: Mapped[Decimal | None] = mapped_column("progress_checklist", Numeric(5, 2), nullable=True)
     start_date: Mapped[datetime | None] = mapped_column("start_date", DateTime(timezone=True), nullable=True)
     estimated_date: Mapped[datetime | None] = mapped_column("estimated_date", DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column("delivered_at", DateTime(timezone=True), nullable=True)

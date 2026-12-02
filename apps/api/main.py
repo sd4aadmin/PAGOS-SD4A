@@ -84,6 +84,63 @@ async def lifespan(app: FastAPI):
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_project_changes_project_id ON project_changes(project_id)"
         ))
+        # Avance ponderado: plantilla, checklist por proyecto, historial y capacidad por ingeniero
+        await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS progress_checklist NUMERIC(5,2)"))
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS progress_template_items (
+                id VARCHAR PRIMARY KEY,
+                parent_id VARCHAR REFERENCES progress_template_items(id),
+                name VARCHAR(120) NOT NULL,
+                weight NUMERIC(5,2) NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                active BOOLEAN NOT NULL DEFAULT TRUE
+            )
+        """))
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS project_progress_items (
+                id VARCHAR PRIMARY KEY,
+                project_id VARCHAR NOT NULL REFERENCES projects(id),
+                template_item_id VARCHAR REFERENCES progress_template_items(id) ON DELETE SET NULL,
+                parent_id VARCHAR REFERENCES project_progress_items(id),
+                name VARCHAR(120) NOT NULL,
+                weight NUMERIC(5,2) NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                active BOOLEAN NOT NULL DEFAULT TRUE,
+                responsible_id VARCHAR REFERENCES users(id) ON DELETE SET NULL,
+                estimated_hours NUMERIC(6,1),
+                target_date DATE,
+                percent INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT NOW(),
+                updated_at TIMESTAMP DEFAULT NOW()
+            )
+        """))
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS project_progress_history (
+                id VARCHAR PRIMARY KEY,
+                project_id VARCHAR NOT NULL REFERENCES projects(id),
+                item_id VARCHAR NOT NULL REFERENCES project_progress_items(id),
+                user_id VARCHAR REFERENCES users(id) ON DELETE SET NULL,
+                field VARCHAR(30) NOT NULL,
+                old_value VARCHAR,
+                new_value VARCHAR,
+                created_at TIMESTAMP DEFAULT NOW()
+            )
+        """))
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS engineer_capacity (
+                user_id VARCHAR PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                weekly_hours NUMERIC(4,1) NOT NULL DEFAULT 40
+            )
+        """))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_items_project ON project_progress_items(project_id)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_items_responsible ON project_progress_items(responsible_id)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_history_item ON project_progress_history(project_id, item_id)"))
+    # Plantilla base (solo si la tabla está vacía)
+    from db.session import SessionLocal
+    from core.progress_service import ensure_template_seeded
+    async with SessionLocal() as seed_session:
+        await ensure_template_seeded(seed_session)
+        await seed_session.commit()
     yield
 
 
