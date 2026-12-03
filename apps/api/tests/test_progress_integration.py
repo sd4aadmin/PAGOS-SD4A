@@ -734,5 +734,103 @@ class StageDatesTest(PgCase):
                           "Memorias", "Cantidades"])
 
 
+class ProjectEngineerTicksTest(PgCase):
+    """Los ítems sin responsable son del ingeniero del proyecto: los marca, los ve y cargan su semana."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from models.user import User
+        from core.security import hash_password
+        from tests.pg_base import PASSWORD
+
+        async def go(s):
+            s.add(User(id="ing2", email="ing2@example.com", name="Otro Ingeniero", password_hash=hash_password(PASSWORD), role="ENGINEER"))
+        cls.with_session(go)
+
+    def _preparar(self, pid, code):
+        """Checklist activado ANTES de asignar el ingeniero: todos los ítems quedan sin responsable."""
+        h = self.login("admin@example.com")
+        self.make_project(pid, code)
+        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing', estimated_date = '2030-01-31 00:00+00' WHERE id = :p", p=pid)
+        return {i["name"]: i["id"] for i in self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"]}
+
+    def _marcar(self, item, correo):
+        return self.client.patch(f"/api/v1/progress/items/{item}/percent", headers=self.login(correo), json={"percent": 100})
+
+    def test_el_ingeniero_del_proyecto_marca_los_items_sin_responsable(self):
+        ids = self._preparar("p_t1", "SD4A-2026-160")
+        self.assertEqual(self._marcar(ids["Memorias"], "ing2@example.com").status_code, 403)
+        self.assertEqual(self._marcar(ids["Memorias"], "ing@example.com").status_code, 200)
+        self.assertEqual(self.sql("SELECT progress_checklist FROM projects WHERE id = 'p_t1'")[0][0], Decimal("20.00"))
+
+    def test_un_item_entregado_a_otro_ingeniero_sigue_siendo_de_ese_otro(self):
+        ids = self._preparar("p_t2", "SD4A-2026-161")
+        self.client.patch(f"/api/v1/projects/p_t2/progress/items/{ids['Memorias']}", headers=self.login("admin@example.com"),
+                          json={"responsible_id": "ing2"})
+        self.assertEqual(self._marcar(ids["Memorias"], "ing@example.com").status_code, 403)
+        self.assertEqual(self._marcar(ids["Memorias"], "ing2@example.com").status_code, 200)
+
+    def test_los_items_sin_responsable_salen_en_mis_items_y_cargan_al_ingeniero_del_proyecto(self):
+        ids = self._preparar("p_t3", "SD4A-2026-162")
+        mios = [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()]
+        self.assertIn(ids["Cantidades"], mios)
+        otros = [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing2@example.com")).json()]
+        self.assertNotIn(ids["Cantidades"], otros)
+        self.client.patch(f"/api/v1/projects/p_t3/progress/items/{ids['Cantidades']}", headers=self.login("admin@example.com"),
+                          json={"estimated_hours": 8})
+        w = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com")).json()
+        eng = next(e for e in w["engineers"] if e["user_id"] == "ing")
+        self.assertGreater(sum(Decimal(str(s["hours"])) for s in eng["weeks"]), 0)
+        falta = [a["missing"] for a in w["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-162"]
+        self.assertTrue(all("responsable" not in m for m in falta), falta)
+
+
+class EngineerSeesOwnProjectsTest(PgCase):
+    """Un ingeniero ve solo sus proyectos: los asignados, donde es miembro o donde tiene un ítem a su cargo."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for pid, code in (("p_mio", "SD4A-2026-170"), ("p_miembro", "SD4A-2026-171"), ("p_item", "SD4A-2026-172"), ("p_ajeno", "SD4A-2026-173")):
+            cls.make_project(pid, code)
+        cls.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_mio'")
+        cls.sql("INSERT INTO project_members (project_id, user_id) VALUES ('p_miembro', 'ing')")
+        cls.client.post("/api/v1/projects/p_item/progress/activate", headers=cls.login("admin@example.com"))
+        cls.sql("UPDATE project_progress_items SET responsible_id = 'ing' WHERE project_id = 'p_item' AND name = 'Memorias'")
+        for aid, pid in (("lm", "p_mio"), ("la", "p_ajeno")):
+            cls.sql("INSERT INTO activity_logs (id, project_id, user_id, action, description) VALUES (:a, :p, 'adm', 'PROJECT_UPDATED', 'x')", a=aid, p=pid)
+
+    def _ing(self):
+        return self.login("ing@example.com")
+
+    def test_la_lista_trae_solo_sus_proyectos(self):
+        ids = {p["id"] for p in self.client.get("/api/v1/projects", headers=self._ing()).json()}
+        self.assertEqual(ids, {"p_mio", "p_miembro", "p_item"})
+        admin = {p["id"] for p in self.client.get("/api/v1/projects", headers=self.login("admin@example.com")).json()}
+        self.assertIn("p_ajeno", admin)
+
+    def test_no_abre_ni_modifica_un_proyecto_ajeno(self):
+        h = self._ing()
+        self.assertEqual(self.client.get("/api/v1/projects/p_mio", headers=h).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/projects/p_ajeno", headers=h).status_code, 403)
+        self.assertEqual(self.client.patch("/api/v1/projects/p_ajeno", headers=h, json={"description": "hola"}).status_code, 403)
+
+    def test_las_secciones_de_un_proyecto_ajeno_estan_cerradas(self):
+        h = self._ing()
+        for seccion in ("changes", ):
+            self.assertEqual(self.client.get(f"/api/v1/projects/p_ajeno/{seccion}", headers=h).status_code, 403, seccion)
+            self.assertEqual(self.client.get(f"/api/v1/projects/p_mio/{seccion}", headers=h).status_code, 200, seccion)
+        for base in ("files/project", "deliverables/project", "payments/project", "activity/project"):
+            self.assertEqual(self.client.get(f"/api/v1/{base}/p_ajeno", headers=h).status_code, 403, base)
+            self.assertEqual(self.client.get(f"/api/v1/{base}/p_mio", headers=h).status_code, 200, base)
+
+    def test_la_actividad_general_solo_muestra_sus_proyectos(self):
+        proyectos = {a["project_id"] for a in self.client.get("/api/v1/activity?limit=200", headers=self._ing()).json()}
+        self.assertIn("p_mio", proyectos)
+        self.assertNotIn("p_ajeno", proyectos)
+
+
 if __name__ == "__main__":
     unittest.main()

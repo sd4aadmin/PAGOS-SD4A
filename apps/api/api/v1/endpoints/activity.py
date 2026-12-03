@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
 from deps import require_roles, get_current_user
+from core.project_access import ensure_engineer_access, engineer_project_clause
+from models.project import Project as ProjectModel
 from models.user import User, Role
 from models.activity_log import ActivityLog
 from pydantic import BaseModel
@@ -35,6 +37,8 @@ async def list_activity(
     db: AsyncSession = Depends(get_db),
 ):
     q = select(ActivityLog)
+    if current_user.role == Role.ENGINEER:
+        q = q.where(ActivityLog.project_id.in_(select(ProjectModel.id).where(engineer_project_clause(current_user.id))))
     if project_id:
         q = q.where(ActivityLog.project_id == project_id)
     if action:
@@ -60,6 +64,7 @@ async def project_activity(
         raise HTTPException(404, "Proyecto no encontrado")
     if current_user.role == Role.CLIENT and proj.client_id != current_user.id:
         raise HTTPException(403, "Sin acceso a este proyecto")
+    await ensure_engineer_access(db, current_user, proj)
 
     q = select(ActivityLog).where(ActivityLog.project_id == project_id)
     if current_user.role == Role.CLIENT:

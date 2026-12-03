@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 from db.session import get_db
 from deps import get_current_user, require_roles
+from core.project_access import ensure_engineer_access
 from models.user import User, Role
 from models.project import Project
 from models.project_file import ProjectFile, FolderCategory
@@ -48,7 +49,7 @@ async def _get_project_or_403(project_id: str, user: User, db: AsyncSession) -> 
         raise HTTPException(404, "Proyecto no encontrado")
     if user.role == Role.CLIENT and proj.client_id != user.id:
         raise HTTPException(403, "Sin acceso")
-    # ENGINEER has access to all projects
+    await ensure_engineer_access(db, user, proj)
     return proj
 
 
@@ -349,6 +350,7 @@ async def delete_project_file(
     )).scalar_one_or_none()
     if not pf:
         raise HTTPException(404, "Archivo no encontrado")
+    await _get_project_or_403(pf.project_id, current_user, db)
 
     try:
         delete_file(pf.drive_file_id)

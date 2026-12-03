@@ -126,6 +126,9 @@ creation. Only **leaf** items (no active children) store a `percent`; a phase's 
 progress by state, `progress_for`). What clients see is always `display_progress(...)`: Terminado /
 Entregado force 100.
 
+- Engineers only see **their** projects (`core/project_access.py`: assigned, member, or responsible of an
+  active item) in the list, detail and every project section. Checklist leaves with no responsible belong
+  to the project's engineer (tick, "Mis ítems", workload).
 - The engineer **assigned to a project** may read its checklist (`GET /projects/{id}/progress`) and
   register change requests on it (`core/permissions.ensure_admin_or_project_engineer`); they cannot
   change weights/responsibles/hours/dates, delete changes, or touch other projects.

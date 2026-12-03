@@ -13,6 +13,7 @@ from models.user import User, Role
 from models.project import Project, ProjectMember, ProjectStatus
 from schemas.project import ProjectCreate, ProjectUpdate, ProjectOut, AddMemberBody
 from core.audit import log_action
+from core.project_access import ensure_engineer_access, engineer_project_clause
 from core.permissions import admin_only_fields_touched
 from core.project_status import canonical_status, is_fully_paid, confirmed_paid_total, refresh_project_status
 from core.progress_calc import display_progress
@@ -116,7 +117,8 @@ async def list_projects(
 
     if current_user.role == Role.CLIENT:
         q = q.where(Project.client_id == current_user.id)
-    # ENGINEER sees all projects
+    elif current_user.role == Role.ENGINEER:
+        q = q.where(engineer_project_clause(current_user.id))
 
     if status:
         q = q.where(Project.status == status)
@@ -216,7 +218,7 @@ async def get_project(
 
     if current_user.role == Role.CLIENT and project.client_id != current_user.id:
         raise HTTPException(status_code=403, detail="Sin acceso a este proyecto")
-    # ENGINEER has access to all projects
+    await ensure_engineer_access(db, current_user, project)
 
     return await _build_out(project, db)
 
@@ -234,6 +236,8 @@ async def update_project(
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+
+    await ensure_engineer_access(db, current_user, project)
 
     changes = body.model_dump(exclude_none=True)
     # Quitar el ingeniero (null explícito) no sobrevive a exclude_none; se incluye antes del control de permisos

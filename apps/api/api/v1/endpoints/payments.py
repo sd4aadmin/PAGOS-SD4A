@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
 from deps import get_current_user, require_roles
+from core.project_access import ensure_engineer_access
 from models.user import User, Role
 from models.payment import Payment, PaymentStatus, PaymentType
 from models.project import Project, ProjectStatus
@@ -231,6 +232,7 @@ async def list_project_payments(
     # Clients can only see their own project payments
     if current_user.role == Role.CLIENT and proj.client_id != current_user.id:
         raise HTTPException(403, "Sin acceso")
+    await ensure_engineer_access(db, current_user, proj)
 
     result = await db.execute(
         select(Payment).where(Payment.project_id == project_id).order_by(Payment.created_at.desc())

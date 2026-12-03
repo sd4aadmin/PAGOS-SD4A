@@ -19,6 +19,7 @@ from models.project_change import ProjectChange
 from schemas.change import ProjectChangeCreate, ProjectChangeOut, ChangeResponsible
 from core.audit import log_action
 from core.permissions import ensure_admin_or_project_engineer
+from core.project_access import ensure_engineer_access
 from core.project_status import refresh_project_status, confirmed_paid_total
 from core.config import settings
 import core.email as mailer
@@ -64,6 +65,7 @@ async def list_changes(
     proj = await _project_or_404(project_id, db)
     if current_user.role == Role.CLIENT and proj.client_id != current_user.id:
         raise HTTPException(status_code=403, detail="Sin acceso a este proyecto")
+    await ensure_engineer_access(db, current_user, proj)
 
     rows = (await db.execute(
         select(ProjectChange, User.name)

@@ -359,6 +359,11 @@ async def _live_leaf_rows(db: AsyncSession):
     return out
 
 
+def _owner(item: ProjectProgressItem, project: Project) -> str | None:
+    """Quién responde por el ítem: su responsable o, si no tiene, el ingeniero del proyecto."""
+    return item.responsible_id or project.assigned_engineer_id
+
+
 def _pending(item: ProjectProgressItem) -> Decimal:
     if item.estimated_hours is None or item.percent >= 100:
         return Decimal("0")
@@ -370,7 +375,7 @@ async def my_items(db: AsyncSession = Depends(get_db), user: User = Depends(requ
     today = _bogota_today()
     out = []
     for i, p, path in await _live_leaf_rows(db):
-        if i.responsible_id != user.id:
+        if _owner(i, p) != user.id:
             continue
         start, end = _calendar_date(p.start_date), _calendar_date(p.estimated_date)
         out.append(MineItemOut(
@@ -387,10 +392,11 @@ async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession =
     found = (await db.execute(select(ProjectProgressItem.project_id).where(ProjectProgressItem.id == item_id))).scalar_one_or_none()
     if found is None:
         raise HTTPException(status_code=404, detail="Ítem no encontrado")
-    await _project_locked(db, found)
+    project = await _project_locked(db, found)
     items = await _project_items(db, found)
     item = next(i for i in items if i.id == item_id)
-    if user.role == Role.ENGINEER and item.responsible_id != user.id:
+    # sin responsable propio, el ítem es del ingeniero del proyecto
+    if user.role == Role.ENGINEER and _owner(item, project) != user.id:
         raise HTTPException(status_code=403, detail="Este ítem no está asignado a ti")
     nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
     parent = next((i for i in items if i.id == item.parent_id), None)
@@ -421,7 +427,8 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
     work = []
     for i, p, _path in await _live_leaf_rows(db):
         # un responsable desactivado (o que ya no es ingeniero) cuenta como sin responsable
-        responsible = i.responsible_id if i.responsible_id in active_ids else None
+        owner = _owner(i, p)
+        responsible = owner if owner in active_ids else None
         work.append(WorkItem(
             item_id=i.id, responsible_id=responsible, estimated_hours=i.estimated_hours, percent=i.percent,
             project_code=p.code, project_status=canonical_status(p.status),

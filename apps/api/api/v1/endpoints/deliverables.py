@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
 from deps import get_current_user, require_roles
+from core.project_access import ensure_engineer_access
 from models.user import User, Role
 from models.project import Project
 from models.payment import Payment, PaymentStatus
@@ -84,6 +85,7 @@ async def list_deliverables(
 
     if current_user.role == Role.CLIENT and proj.client_id != current_user.id:
         raise HTTPException(403, "Sin acceso")
+    await ensure_engineer_access(db, current_user, proj)
 
     result = await db.execute(
         select(Deliverable).where(
@@ -130,6 +132,7 @@ async def upload_deliverable(
     if not proj:
         raise HTTPException(404, "Proyecto no encontrado")
 
+    await ensure_engineer_access(db, current_user, proj)
     folder_id = await _ensure_drive_folder(proj, db)
     content = await file.read()
     mime = file.content_type or "application/octet-stream"
@@ -190,6 +193,10 @@ async def download_deliverable(
     d = (await db.execute(select(Deliverable).where(Deliverable.id == deliverable_id))).scalar_one_or_none()
     if not d or not d.is_active:
         raise HTTPException(404, "Entregable no encontrado")
+    if current_user.role == Role.ENGINEER:
+        owner = (await db.execute(select(Project).where(Project.id == d.project_id))).scalar_one_or_none()
+        if owner is not None:
+            await ensure_engineer_access(db, current_user, owner)
 
     # Clients must have a confirmed payment
     if current_user.role == Role.CLIENT:

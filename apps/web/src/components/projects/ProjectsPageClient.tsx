@@ -121,7 +121,7 @@ export function ProjectsPageClient({ role }: { role: string }) {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-black text-foreground">Proyectos</h1>
+          <h1 className="text-2xl md:text-3xl font-black text-foreground">{role === "ENGINEER" ? "Mis proyectos asignados" : "Proyectos"}</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
             {hasFilters
               ? `${filtered.length} de ${projects.length} proyectos`
