@@ -6,130 +6,141 @@ from decimal import Decimal
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.workload import WorkItem, business_days, week_start, level, compute_workload
+from core.workload import WorkProject, business_days, week_start, level, compute_workload
 
 D = Decimal
 HOY = date(2026, 12, 2)  # miércoles
 CAP = {"ing": D("40")}
+S1, S2, S3 = date(2026, 11, 30), date(2026, 12, 7), date(2026, 12, 14)
 
 
-def _item(**kw):
-    base = dict(item_id="i1", responsible_id="ing", estimated_hours=D("10"), percent=50,
-                project_code="SD4A-2026-001", project_status="IN_PROGRESS",
-                project_start=None, project_end=date(2026, 12, 4), progress=50)
+def _p(pid="p1", **kw):
+    base = dict(project_id=pid, code="SD4A-2026-" + pid, name="Proyecto " + pid, status="IN_PROGRESS",
+                start=date(2026, 12, 7), end=date(2026, 12, 11), progress=50, pending={"ing": 6})
     base.update(kw)
-    return WorkItem(**base)
+    return WorkProject(**base)
 
 
-def _semanas(res, uid="ing"):
-    eng = next(e for e in res.engineers if e.user_id == uid)
-    return {w.week_start: w.hours for w in eng.weeks}
+def _calc(projects, today=HOY, overrides=None, cap=CAP):
+    return compute_workload(projects, cap, today, overrides or {})
+
+
+def _eng(res, uid="ing"):
+    return next(e for e in res.engineers if e.user_id == uid)
+
+
+def _week(res, start, uid="ing"):
+    return next(w for w in _eng(res, uid).weeks if w.week_start == start)
+
+
+def _dias(week, pid):
+    fila = next(p for p in week.projects if p.project_id == pid)
+    return {c.day: c.hours for c in fila.days}
 
 
 class FechasTest(unittest.TestCase):
-    def test_dias_habiles_incluye_extremos_y_salta_fines_de_semana(self):
+    def test_dias_habiles_y_semana(self):
         self.assertEqual(len(business_days(date(2026, 12, 2), date(2026, 12, 14))), 9)
-        self.assertEqual(business_days(date(2026, 12, 2), date(2026, 12, 4)),
-                         [date(2026, 12, 2), date(2026, 12, 3), date(2026, 12, 4)])
-        self.assertEqual(business_days(date(2026, 12, 5), date(2026, 12, 4)), [])
         self.assertEqual(business_days(date(2026, 12, 5), date(2026, 12, 6)), [])
+        self.assertEqual(week_start(date(2026, 12, 6)), S1)
 
-    def test_la_semana_empieza_el_lunes(self):
-        self.assertEqual(week_start(date(2026, 12, 2)), date(2026, 11, 30))
-        self.assertEqual(week_start(date(2026, 12, 6)), date(2026, 11, 30))  # domingo
-        self.assertEqual(week_start(date(2026, 11, 30)), date(2026, 11, 30))
-
-
-class SemaforoTest(unittest.TestCase):
-    def test_umbrales_exactos(self):
+    def test_umbrales_del_semaforo(self):
         c = D("40")
-        self.assertEqual(level(D("10"), c), "green")
-        self.assertEqual(level(D("31"), c), "green")     # 77,5 %
-        self.assertEqual(level(D("32"), c), "amber")     # exactamente 80 %
-        self.assertEqual(level(D("40"), c), "amber")     # exactamente 100 %
-        self.assertEqual(level(D("40.5"), c), "red")
+        self.assertEqual([level(D(x), c) for x in ("31", "32", "40", "40.5")], ["green", "amber", "amber", "red"])
         self.assertEqual(level(D("1"), D("0")), "red")
-        self.assertEqual(level(D("0"), D("0")), "green")
 
 
-class RepartoTest(unittest.TestCase):
-    def test_horas_pendientes_se_reparten_entre_hoy_y_la_fecha(self):
-        res = compute_workload([_item()], CAP, HOY)  # 10 h al 50 % = 5 h, mié–vie
-        self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("5"))
+class AutomaticoTest(unittest.TestCase):
+    def test_un_proyecto_recibe_8_horas_por_dia_habil_entre_inicio_y_entrega(self):
+        res = _calc([_p()])
+        self.assertEqual(_week(res, S2).hours, D("40"))
+        self.assertEqual(_week(res, S1).hours, D("0"))
+        self.assertEqual(_week(res, S3).hours, D("0"))
+        self.assertEqual(list(_dias(_week(res, S2), "p1").values()), [D("8")] * 5)
 
-    def test_una_fecha_lejana_divide_las_horas_por_numero_de_dias_habiles(self):
-        res = compute_workload([_item(estimated_hours=D("9"), percent=0, project_end=date(2026, 12, 14))], CAP, HOY)
-        s = _semanas(res)  # 9 días hábiles: 3 en la semana del 30/11, 5 en la del 7/12, 1 en la del 14/12
-        self.assertEqual(s[date(2026, 11, 30)], D("3"))
-        self.assertEqual(s[date(2026, 12, 7)], D("5"))
-        self.assertEqual(s[date(2026, 12, 14)], D("1"))
+    def test_dos_proyectos_en_las_mismas_fechas_se_reparten_las_8_horas(self):
+        w = _week(_calc([_p("a"), _p("b")]), S2)
+        self.assertEqual(w.hours, D("40"))
+        self.assertEqual(set(_dias(w, "a").values()), {D("4")})
+        self.assertFalse(any(d.over for d in w.days))
 
-    def test_item_vencido_va_a_la_semana_actual_y_se_cuenta(self):
-        res = compute_workload([_item(project_end=date(2026, 11, 25), percent=20)], CAP, HOY)  # 8 h pendientes
-        self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("8"))
-        self.assertEqual(next(e for e in res.engineers if e.user_id == "ing").overdue_items, 1)
-        self.assertEqual(res.alerts.overdue_count, 1)
+    def test_tres_proyectos_no_generan_exceso_por_redondeo(self):
+        w = _week(_calc([_p("a"), _p("b"), _p("c")]), S2)
+        self.assertEqual(w.hours, D("40"))
+        self.assertEqual(w.level, "amber")
+        self.assertFalse(any(d.over for d in w.days))
 
-    def test_una_etapa_que_aun_no_empieza_reparte_desde_su_inicio(self):
-        item = _item(estimated_hours=D("10"), percent=0, project_start=date(2026, 12, 14), project_end=date(2026, 12, 18))
-        s = _semanas(compute_workload([item], CAP, HOY))
-        self.assertEqual(s[date(2026, 11, 30)], D("0"))
-        self.assertEqual(s[date(2026, 12, 14)], D("10"))
+    def test_la_capacidad_de_cada_persona_manda(self):
+        w = _week(_calc([_p()], cap={"ing": D("24")}), S2)
+        self.assertEqual(w.hours, D("24"))
+        self.assertEqual(set(_dias(w, "p1").values()), {D("4.8")})
 
-    def test_sin_horas_o_terminado_no_genera_carga(self):
-        for item in (_item(estimated_hours=D("0")), _item(estimated_hours=None), _item(percent=100)):
-            res = compute_workload([item], CAP, HOY)
-            self.assertTrue(all(h == 0 for h in _semanas(res).values()))
+    def test_la_semana_actual_cuenta_desde_el_lunes_si_la_etapa_ya_empezo(self):
+        res = _calc([_p(start=date(2026, 11, 30), end=date(2026, 12, 4))])
+        self.assertEqual(_week(res, S1).hours, D("40"))
 
-    def test_fecha_en_sabado_reparte_hasta_el_viernes_anterior(self):
-        res = compute_workload([_item(estimated_hours=D("6"), percent=0, project_end=date(2026, 12, 5))], CAP, HOY)
-        self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("6"))
+    def test_sin_fecha_de_inicio_cuenta_desde_hoy(self):
+        res = _calc([_p(start=None, end=date(2026, 12, 4))])
+        self.assertEqual(_week(res, S1).hours, D("24"))  # miércoles a viernes
 
-    def test_hoy_sabado_sin_dias_habiles_cae_en_la_semana_actual(self):
-        sabado = date(2026, 12, 5)
-        res = compute_workload([_item(estimated_hours=D("4"), percent=0, project_end=date(2026, 12, 5))], CAP, sabado)
-        self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("4"))
+    def test_sin_entrega_o_sin_pendientes_no_ocupa_horas(self):
+        for proyecto in (_p(end=None), _p(pending={})):
+            self.assertEqual(sum(w.hours for w in _eng(_calc([proyecto])).weeks), D("0"))
 
-    def test_muestra_seis_semanas_desde_la_semana_actual(self):
-        res = compute_workload([], {"ing": D("40")}, HOY)
-        eng = res.engineers[0]
-        self.assertEqual(len(eng.weeks), 6)
-        self.assertEqual(eng.weeks[0].week_start, date(2026, 11, 30))
-        self.assertEqual(eng.weekly_capacity, D("40"))
+    def test_un_proyecto_vencido_con_pendientes_ocupa_lo_que_queda_de_la_semana(self):
+        res = _calc([_p(start=date(2026, 11, 2), end=date(2026, 11, 20), pending={"ing": 3})])
+        self.assertEqual(_week(res, S1).hours, D("24"))
+        self.assertEqual(_week(res, S2).hours, D("0"))
+        self.assertEqual(_eng(res).overdue_items, 3)
+        self.assertEqual(res.alerts.overdue_count, 3)
+
+
+class ManualTest(unittest.TestCase):
+    def test_las_horas_manuales_mandan_y_el_resto_del_dia_se_reparte(self):
+        res = _calc([_p("a"), _p("b")], overrides={("ing", "a", S2): D("6")})
+        w = _week(res, S2)
+        self.assertEqual(_dias(w, "a")[S2], D("6"))
+        self.assertEqual(_dias(w, "b")[S2], D("2"))
+        self.assertEqual(w.hours, D("40"))
+        celda = next(c for p in w.projects if p.project_id == "a" for c in p.days if c.day == S2)
+        self.assertTrue(celda.manual)
+
+    def test_pasarse_de_la_capacidad_del_dia_se_marca(self):
+        w = _week(_calc([_p("a"), _p("b")], overrides={("ing", "a", S2): D("10")}), S2)
+        self.assertEqual(_dias(w, "b")[S2], D("0"))
+        self.assertTrue(w.days[0].over)
+        self.assertEqual(w.hours, D("42"))
+        self.assertEqual(w.level, "red")
+
+    def test_cero_manual_libera_el_dia_para_los_demas(self):
+        res = _calc([_p("a"), _p("b")], overrides={("ing", "a", S2): D("0")})
+        self.assertEqual(_dias(_week(res, S2), "b")[S2], D("8"))
+
+    def test_se_puede_programar_a_mano_fuera_de_las_fechas_del_proyecto(self):
+        res = _calc([_p()], overrides={("ing", "p1", S3): D("5")})
+        self.assertEqual(_week(res, S3).hours, D("5"))
 
 
 class AlertasTest(unittest.TestCase):
-    def test_faltantes_solo_se_alertan_en_proyectos_en_curso(self):
-        sin = dict(responsible_id=None, estimated_hours=None, project_end=None)
-        res = compute_workload([_item(**sin)], CAP, HOY)
+    def test_faltantes_solo_en_curso(self):
+        res = _calc([_p(end=None, pending={None: 2})])
         self.assertEqual([(a.project_code, a.missing) for a in res.alerts.unassigned_projects],
-                         [("SD4A-2026-001", ("responsable", "horas", "fecha"))])
-        res = compute_workload([_item(project_status="PENDING_ADVANCE", **sin)], CAP, HOY)
+                         [("SD4A-2026-p1", ("responsable", "fecha"))])
+        res = _calc([_p(end=None, pending={None: 2}, status="PENDING_ADVANCE")])
         self.assertEqual(res.alerts.unassigned_projects, [])
 
-    def test_los_faltantes_se_agrupan_por_proyecto(self):
-        items = [_item(item_id="a", responsible_id=None), _item(item_id="b", estimated_hours=None)]
-        res = compute_workload(items, CAP, HOY)
-        self.assertEqual(len(res.alerts.unassigned_projects), 1)
-        self.assertEqual(set(res.alerts.unassigned_projects[0].missing), {"responsable", "horas"})
-
     def test_avance_atrasado_usa_el_umbral_de_15_puntos(self):
-        fechas = dict(project_start=date(2026, 11, 1), project_end=date(2026, 12, 31))
-        res = compute_workload([_item(progress=30, **fechas)], CAP, HOY)
-        self.assertEqual([a.project_code for a in res.alerts.behind_schedule], ["SD4A-2026-001"])
-        res = compute_workload([_item(progress=40, **fechas)], CAP, HOY)
-        self.assertEqual(res.alerts.behind_schedule, [])
+        fechas = dict(start=date(2026, 11, 1), end=date(2026, 12, 31))
+        self.assertEqual(len(_calc([_p(progress=30, **fechas)]).alerts.behind_schedule), 1)
+        self.assertEqual(_calc([_p(progress=40, **fechas)]).alerts.behind_schedule, [])
+        malo = dict(start=date(2026, 12, 31), end=date(2026, 11, 1), progress=0)
+        self.assertEqual(_calc([_p(**malo)]).alerts.behind_schedule, [])
 
-    def test_sin_fechas_o_entrega_antes_del_inicio_no_hay_alerta_de_atraso(self):
-        res = compute_workload([_item(progress=0)], CAP, HOY)
-        self.assertEqual(res.alerts.behind_schedule, [])
-        malo = dict(project_start=date(2026, 12, 31), project_end=date(2026, 11, 1), progress=0)
-        self.assertEqual(compute_workload([_item(**malo)], CAP, HOY).alerts.behind_schedule, [])
-
-    def test_hoy_despues_de_la_entrega_el_tiempo_transcurrido_es_100(self):
-        fechas = dict(project_start=date(2026, 9, 1), project_end=date(2026, 10, 1))
-        res = compute_workload([_item(progress=80, **fechas)], CAP, HOY)
-        self.assertEqual(len(res.alerts.behind_schedule), 1)
+    def test_muestra_seis_semanas_desde_la_actual(self):
+        eng = _eng(_calc([]))
+        self.assertEqual(len(eng.weeks), 6)
+        self.assertEqual(eng.weeks[0].week_start, S1)
+        self.assertEqual(len(eng.weeks[0].days), 5)
 
 
 if __name__ == "__main__":

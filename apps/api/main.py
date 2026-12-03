@@ -132,6 +132,15 @@ async def lifespan(app: FastAPI):
                 weekly_hours NUMERIC(4,1) NOT NULL DEFAULT 40
             )
         """))
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS workload_overrides (
+                user_id VARCHAR NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                project_id VARCHAR NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                day DATE NOT NULL,
+                hours NUMERIC(4,1) NOT NULL,
+                PRIMARY KEY (user_id, project_id, day)
+            )
+        """))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_items_project ON project_progress_items(project_id)"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_items_responsible ON project_progress_items(responsible_id)"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_progress_history_item ON project_progress_history(project_id, item_id)"))

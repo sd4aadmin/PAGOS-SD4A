@@ -64,3 +64,13 @@ class EngineerCapacity(Base):
 
     user_id: Mapped[str] = mapped_column("user_id", String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     weekly_hours: Mapped[Decimal] = mapped_column("weekly_hours", Numeric(4, 1), nullable=False, default=Decimal("40"))
+
+
+class WorkloadOverride(Base):
+    """Horas escritas a mano para una persona en un proyecto y un día; mandan sobre el reparto automático."""
+    __tablename__ = "workload_overrides"
+
+    user_id: Mapped[str] = mapped_column("user_id", String, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[str] = mapped_column("project_id", String, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column("day", Date, primary_key=True)
+    hours: Mapped[Decimal] = mapped_column("hours", Numeric(4, 1), nullable=False)

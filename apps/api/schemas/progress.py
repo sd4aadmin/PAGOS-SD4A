@@ -115,10 +115,31 @@ class MineItemOut(BaseModel):
     overdue: bool
 
 
+class CellOut(BaseModel):
+    day: date
+    hours: Decimal
+    manual: bool
+
+
+class ProjectRowOut(BaseModel):
+    project_id: str
+    code: str
+    name: str
+    days: list[CellOut]
+
+
+class DayTotalOut(BaseModel):
+    day: date
+    hours: Decimal
+    over: bool
+
+
 class WeekLoadOut(BaseModel):
     week_start: date
     hours: Decimal
     level: str
+    days: list[DayTotalOut]
+    projects: list[ProjectRowOut]
 
 
 class EngineerLoadOut(BaseModel):
@@ -146,7 +167,21 @@ class AlertsOut(BaseModel):
     behind_schedule: list[BehindOut]
 
 
+class ProjectRefOut(BaseModel):
+    project_id: str
+    code: str
+    name: str
+
+
 class WorkloadOut(BaseModel):
     today: date
     engineers: list[EngineerLoadOut]
     alerts: AlertsOut
+    projects: list[ProjectRefOut]        # proyectos vivos, para programar horas a mano
+
+
+class OverrideUpdate(BaseModel):
+    user_id: str
+    project_id: str
+    day: date
+    hours: Decimal | None = Field(default=None, ge=0, le=24, max_digits=3, decimal_places=1)  # None = volver a automático

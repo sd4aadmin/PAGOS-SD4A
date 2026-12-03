@@ -832,5 +832,83 @@ class EngineerSeesOwnProjectsTest(PgCase):
         self.assertNotIn("p_ajeno", proyectos)
 
 
+class AutoHoursTest(PgCase):
+    """8 horas diarias repartidas entre los proyectos del ingeniero, con ajuste manual por día."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from datetime import date, datetime, timedelta
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("America/Bogota")).date()
+        cls.lunes = today - timedelta(days=today.weekday()) + timedelta(days=7)  # el lunes que viene
+        viernes = cls.lunes + timedelta(days=4)
+        for pid, code in (("p_h1", "SD4A-2026-180"), ("p_h2", "SD4A-2026-181")):
+            cls.make_project(pid, code)
+            cls.sql("UPDATE projects SET assigned_engineer_id = 'ing', start_date = :i, estimated_date = :f WHERE id = :p",
+                    p=pid, i=datetime(cls.lunes.year, cls.lunes.month, cls.lunes.day),
+                    f=datetime(viernes.year, viernes.month, viernes.day))
+
+    def _admin(self):
+        return self.login("admin@example.com")
+
+    def _semana(self):
+        w = self.client.get("/api/v1/progress/workload", headers=self._admin())
+        self.assertEqual(w.status_code, 200, w.text)
+        eng = next(e for e in w.json()["engineers"] if e["user_id"] == "ing")
+        return next(s for s in eng["weeks"] if s["week_start"] == self.lunes.isoformat())
+
+    def _horas(self, semana, pid):
+        fila = next((p for p in semana["projects"] if p["project_id"] == pid), None)
+        return [] if fila is None else [Decimal(str(c["hours"])) for c in fila["days"]]
+
+    def _ajustar(self, horas, correo="admin@example.com", dia=None, user="ing", pid="p_h1"):
+        return self.client.put("/api/v1/progress/workload/override", headers=self.login(correo),
+                               json={"user_id": user, "project_id": pid, "day": (dia or self.lunes).isoformat(), "hours": horas})
+
+    def test_1_dos_proyectos_se_reparten_las_8_horas_sin_escribir_nada(self):
+        s = self._semana()
+        self.assertEqual(Decimal(str(s["hours"])), Decimal("40"))
+        self.assertEqual(self._horas(s, "p_h1"), [Decimal("4")] * 5)
+        self.assertEqual(self._horas(s, "p_h2"), [Decimal("4")] * 5)
+
+    def test_2_el_ajuste_manual_manda_y_se_puede_quitar(self):
+        r = self._ajustar(6)
+        self.assertEqual(r.status_code, 204, r.text)
+        s = self._semana()
+        self.assertEqual(self._horas(s, "p_h1")[0], Decimal("6"))
+        self.assertEqual(self._horas(s, "p_h2")[0], Decimal("2"))
+        self.assertTrue(next(p for p in s["projects"] if p["project_id"] == "p_h1")["days"][0]["manual"])
+        self.assertEqual(self._ajustar(7).status_code, 204)  # reescribir el mismo día
+        self.assertEqual(self._horas(self._semana(), "p_h1")[0], Decimal("7"))
+        self.assertEqual(self._ajustar(None).status_code, 204)
+        self.assertEqual(self._horas(self._semana(), "p_h1")[0], Decimal("4"))
+
+    def test_3_validaciones_y_permisos_del_ajuste(self):
+        from datetime import timedelta
+        self.assertEqual(self._ajustar(5, correo="ing@example.com").status_code, 403)
+        self.assertEqual(self._ajustar(5, correo="cliente@example.com").status_code, 403)
+        self.assertEqual(self._ajustar(25).status_code, 422)
+        self.assertEqual(self._ajustar(5, dia=self.lunes + timedelta(days=5)).status_code, 400)  # sábado
+        self.assertEqual(self._ajustar(5, user="cli").status_code, 400)
+        self.assertEqual(self._ajustar(5, pid="no-existe").status_code, 404)
+
+    def test_4_marcar_todo_como_hecho_libera_las_horas_del_proyecto(self):
+        h = self._admin()
+        self.client.post("/api/v1/projects/p_h2/progress/activate", headers=h)
+        for it in self.client.get("/api/v1/projects/p_h2/progress", headers=h).json()["items"]:
+            if it["is_leaf"]:
+                self.client.patch(f"/api/v1/progress/items/{it['id']}/percent", headers=h, json={"percent": 100})
+        s = self._semana()
+        self.assertEqual(self._horas(s, "p_h1"), [Decimal("8")] * 5)
+        self.assertEqual(self._horas(s, "p_h2"), [])
+
+    def test_5_borrar_un_proyecto_con_horas_manuales_no_falla(self):
+        self.assertEqual(self._ajustar(3, pid="p_h2").status_code, 204)
+        r = self.client.delete("/api/v1/projects/p_h2", headers=self._admin())
+        self.assertEqual(r.status_code, 204, r.text)
+        self.assertEqual(self.sql("SELECT count(*) FROM workload_overrides WHERE project_id = 'p_h2'")[0][0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

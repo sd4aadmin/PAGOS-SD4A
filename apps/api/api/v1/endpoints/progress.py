@@ -4,7 +4,7 @@ Los cambios del checklist se auditan en `project_progress_history`, nunca en `ac
 (el cliente puede leer la actividad de su proyecto). Cada cambio recalcula `projects.progress_checklist`.
 """
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -16,18 +16,19 @@ from db.session import get_db
 from deps import require_roles
 from models.user import User, Role
 from models.project import Project
-from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory, EngineerCapacity
+from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory, EngineerCapacity, WorkloadOverride
 from schemas.progress import (
     WeightsUpdate, TemplateItemCreate, TemplateItemPatch, ProjectItemCreate, ItemPatch,
     TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut, PercentUpdate, PercentOut, MineItemOut,
     WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
+    CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate,
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change, project_engineer_id
 from core.project_status import canonical_status
 from core.permissions import ensure_admin_or_project_engineer
 from core.progress_calc import display_progress
-from core.workload import WorkItem, compute_workload, DEFAULT_CAPACITY
+from core.workload import WorkProject, compute_workload, week_start, DEFAULT_CAPACITY
 
 router = APIRouter(tags=["progress"])
 
@@ -413,6 +414,40 @@ async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession =
 
 # ─── CARGA DEL EQUIPO ─────────────────────────────────────────────────────────
 
+async def _live_projects(db: AsyncSession) -> list[Project]:
+    projects = (await db.execute(select(Project).order_by(Project.code))).scalars().all()
+    return [p for p in projects if canonical_status(p.status) in LIVE_STATUSES]
+
+
+async def _work_projects(db: AsyncSession, active_ids: set[str]) -> list[WorkProject]:
+    """Cada proyecto vivo con lo que le falta por hacer a cada quien (sin checklist: todo es del ingeniero del proyecto)."""
+    projects = await _live_projects(db)
+    items = (await db.execute(select(ProjectProgressItem.project_id))).scalars().all()
+    with_checklist = set(items)
+    pending: dict[str, dict] = {p.id: {} for p in projects}
+
+    def add(project_id: str, owner: str | None):
+        # un responsable desactivado (o que ya no es ingeniero) cuenta como sin responsable
+        owner = owner if owner in active_ids else None
+        pending[project_id][owner] = pending[project_id].get(owner, 0) + 1
+
+    for i, p, _path in await _live_leaf_rows(db):
+        if i.percent < 100:
+            add(p.id, _owner(i, p))
+    for p in projects:
+        if p.id not in with_checklist:
+            add(p.id, p.assigned_engineer_id)
+
+    return [
+        WorkProject(
+            project_id=p.id, code=p.code, name=p.name, status=canonical_status(p.status),
+            start=_calendar_date(p.start_date), end=_calendar_date(p.estimated_date),
+            progress=display_progress(p.progress_checklist, p.status), pending=pending[p.id],
+        )
+        for p in projects
+    ]
+
+
 @router.get("/progress/workload", response_model=WorkloadOut)
 async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: User = ADMIN):
     weeks = max(1, min(weeks, 12))
@@ -423,26 +458,36 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
     active_ids = {e.id for e in engineers}
     capacities = {c.user_id: Decimal(c.weekly_hours) for c in (await db.execute(select(EngineerCapacity))).scalars().all()}
     caps = {e.id: capacities.get(e.id, DEFAULT_CAPACITY) for e in engineers}
+    first = week_start(today)
+    overrides = {
+        (o.user_id, o.project_id, o.day): Decimal(o.hours)
+        for o in (await db.execute(
+            select(WorkloadOverride).where(WorkloadOverride.day >= first, WorkloadOverride.day < first + timedelta(weeks=weeks))
+        )).scalars().all()
+    }
 
-    work = []
-    for i, p, _path in await _live_leaf_rows(db):
-        # un responsable desactivado (o que ya no es ingeniero) cuenta como sin responsable
-        owner = _owner(i, p)
-        responsible = owner if owner in active_ids else None
-        work.append(WorkItem(
-            item_id=i.id, responsible_id=responsible, estimated_hours=i.estimated_hours, percent=i.percent,
-            project_code=p.code, project_status=canonical_status(p.status),
-            project_start=_calendar_date(p.start_date), project_end=_calendar_date(p.estimated_date),
-            progress=display_progress(p.progress_checklist, p.status),
-        ))
-    result = compute_workload(work, caps, today, weeks)
+    work = await _work_projects(db, active_ids)
+    result = compute_workload(work, caps, today, overrides, weeks)
     names = {e.id: e.name for e in engineers}
     return WorkloadOut(
         today=today,
         engineers=[
-            EngineerLoadOut(user_id=e.user_id, name=names.get(e.user_id, e.user_id), weekly_capacity=e.weekly_capacity,
-                            overdue_items=e.overdue_items,
-                            weeks=[WeekLoadOut(week_start=w.week_start, hours=w.hours, level=w.level) for w in e.weeks])
+            EngineerLoadOut(
+                user_id=e.user_id, name=names.get(e.user_id, e.user_id), weekly_capacity=e.weekly_capacity,
+                overdue_items=e.overdue_items,
+                weeks=[
+                    WeekLoadOut(
+                        week_start=w.week_start, hours=w.hours, level=w.level,
+                        days=[DayTotalOut(day=d.day, hours=d.hours, over=d.over) for d in w.days],
+                        projects=[
+                            ProjectRowOut(project_id=r.project_id, code=r.code, name=r.name,
+                                          days=[CellOut(day=c.day, hours=c.hours, manual=c.manual) for c in r.days])
+                            for r in w.projects
+                        ],
+                    )
+                    for w in e.weeks
+                ],
+            )
             for e in result.engineers
         ],
         alerts=AlertsOut(
@@ -452,4 +497,29 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
             behind_schedule=[BehindOut(project_code=b.project_code, progress=b.progress, expected=b.expected)
                              for b in result.alerts.behind_schedule],
         ),
+        projects=[ProjectRefOut(project_id=p.project_id, code=p.code, name=p.name) for p in work],
     )
+
+
+@router.put("/progress/workload/override", status_code=status.HTTP_204_NO_CONTENT)
+async def set_workload_override(body: OverrideUpdate, db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    """Escribe (o quita, con `hours` nulo) las horas manuales de una persona en un proyecto y un día hábil."""
+    if body.day.weekday() >= 5:
+        raise HTTPException(status_code=400, detail="Solo se programan días hábiles (lunes a viernes)")
+    engineer = (await db.execute(select(User).where(User.id == body.user_id))).scalar_one_or_none()
+    if engineer is None or engineer.role != Role.ENGINEER:
+        raise HTTPException(status_code=400, detail="Las horas se programan para una cuenta de ingeniero")
+    if (await db.execute(select(Project.id).where(Project.id == body.project_id))).scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+    row = (await db.execute(select(WorkloadOverride).where(
+        WorkloadOverride.user_id == body.user_id, WorkloadOverride.project_id == body.project_id,
+        WorkloadOverride.day == body.day,
+    ))).scalar_one_or_none()
+    if body.hours is None:
+        if row is not None:
+            await db.delete(row)
+    elif row is None:
+        db.add(WorkloadOverride(user_id=body.user_id, project_id=body.project_id, day=body.day, hours=body.hours))
+    else:
+        row.hours = body.hours
+    await db.commit()

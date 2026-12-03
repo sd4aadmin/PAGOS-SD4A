@@ -143,9 +143,12 @@ Entregado force 100.
   then flagged in `weights_ok` and normalized until fixed.
 - Checklist items have **no dates of their own** (the legacy `target_date` column is unused): the schedule
   is the project's `start_date` → `estimated_date`. Leaves are ticked done/not done in the UI (percent 100/0).
-- Workload (`GET /progress/workload`, admin): pending hours = hours × (100 − %) / 100, spread evenly
-  over business days (Mon–Fri) from today (`America/Bogota`), or the project start if later, to the project's
-  delivery date, summed per week (Mon–Sun); overdue/dateless hours land in the current week. Semaphore per week: green < 80 %
+- Workload (`GET /progress/workload`, admin, pure logic in `core/workload.py`): **automatic** — each business day
+  the engineer's daily capacity (weekly / 5) is split equally among their live projects that are active that day
+  (start → delivery; overdue ones fill the rest of the current week) and still have something pending (ticking
+  everything frees the hours; projects without checklist count for the project's engineer). **Manual** — per
+  (user, project, day) rows in `workload_overrides` (`PUT /progress/workload/override`, `hours: null` removes)
+  win, and the rest of that day is split among the other projects. Item `estimated_hours` is no longer used. Semaphore per week: green < 80 %
   of capacity, amber 80–100 %, red > 100 % (capacity default 40 h, `engineer_capacity`,
   `PUT /users/{id}/capacity`). A deactivated responsible counts as "sin responsable". Alerts only
   look at En curso projects.

@@ -26,7 +26,6 @@ function dateLabel(iso: string | null) {
   const [y, m, d] = iso.split("-").map(Number);
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
-const hours = (v: string | number | null) => (v === null ? "—" : `${Number(Number(v).toFixed(1))} h`);
 
 /** Ítems de checklist asignados al ingeniero, agrupados por proyecto. Solo el % es editable. */
 export function MyItems() {
@@ -127,8 +126,7 @@ function ItemRow({ item, onSaved }: { item: MineItem; onSaved: () => void }) {
         <span className="flex-1 min-w-0">
           <span className={"block text-sm font-semibold " + (done ? "text-muted-foreground line-through" : "text-foreground")}>{item.path}</span>
           <span className="block text-xs text-muted-foreground">
-            Horas estimadas: {hours(item.estimated_hours)}
-            {!done && item.percent > 0 && ` · registrado ${item.percent} %`}
+            {!done && item.percent > 0 && `Registrado ${item.percent} %`}
           </span>
         </span>
         {item.overdue && (
