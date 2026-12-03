@@ -68,12 +68,12 @@ export function MonthCalendar() {
       {data && data.engineers.length === 0 && <p className="text-sm text-muted-foreground">No hay ingenieros activos.</p>}
 
       {data && data.engineers.length > 0 && (
-        <div className="bg-card border border-border rounded-2xl overflow-x-auto">
+        <div className="relative bg-card border border-border rounded-2xl overflow-x-auto">
           <table className="text-xs border-separate border-spacing-0.5 p-2 min-w-full">
             <caption className="sr-only">Horas programadas por persona y día, {MONTH_NAMES[m - 1]} {y}</caption>
             <thead>
               <tr>
-                <th scope="col" className="sticky left-0 z-10 bg-card text-left px-2 py-1 min-w-[9.5rem] text-muted-foreground">Profesional</th>
+                <th scope="col" className="sticky left-0 z-10 bg-card text-left px-2 py-1 min-w-[6.5rem] sm:min-w-[9.5rem] text-muted-foreground">Profesional</th>
                 {data.days.map((d) => {
                   const p = parse(d.date);
                   return (
@@ -92,8 +92,8 @@ export function MonthCalendar() {
               {data.engineers.map((e) => (
                 <tr key={e.user_id}>
                   <th scope="row" className="sticky left-0 z-10 bg-card text-left px-2 py-1 align-middle">
-                    <span className="block font-semibold text-foreground text-sm whitespace-nowrap">{e.name}</span>
-                    <span className="block font-normal text-muted-foreground whitespace-nowrap">{num(e.scheduled)} de {num(e.capacity)} h · libres {num(e.free)}</span>
+                    <span className="block font-semibold text-foreground text-sm sm:whitespace-nowrap">{e.name}</span>
+                    <span className="block font-normal text-muted-foreground sm:whitespace-nowrap">{num(e.scheduled)} de {num(e.capacity)} h · libres {num(e.free)}</span>
                   </th>
                   {e.days.map((c, i) => {
                     const holiday = data.days[i].holiday;

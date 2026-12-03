@@ -156,6 +156,12 @@ Entregado force 100.
   of capacity, amber 80–100 %, red > 100 % (capacity default 40 h, `engineer_capacity`,
   `PUT /users/{id}/capacity`). A deactivated responsible counts as "sin responsable". Alerts only
   look at En curso projects.
+- Colombian holidays (`core/holidays.py`, computed, no table) get no automatic hours and reduce that week's
+  capacity; manual hours on a holiday are still allowed. `GET /progress/workload/month?month=YYYY-MM` (admin)
+  returns the per-person calendar (business days only) used by the «Mes» view (`MonthCalendar.tsx`). Both views
+  show the plan of **pending** work, so finished items free their hours — it is not a history.
+- Admin dashboard revenue chart: bucketing and the monotone curve live in `apps/web/src/lib/revenue.ts`
+  (Bogotá calendar day; the API sends UTC without zone), drawing in `components/dashboard/RevenueChart.tsx`.
 - **The project's engineer is an account**, not a profile: `projects.assigned_engineer_id` (an active
   ENGINEER `User`, admin-only to change; validated in create/update). Legacy `engineer_profiles`
   (name + optional email, no login) are linked to accounts by email (`core/engineer_link.py`) at startup,

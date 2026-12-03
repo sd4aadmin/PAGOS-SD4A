@@ -6,7 +6,7 @@ import { monotonePath, revenue, type PaymentLite, type RevenueRange } from "@/li
 
 const COP = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", minimumFractionDigits: 0, maximumFractionDigits: 0 });
 function compact(v: number) {
-  if (v >= 1_000_000) return `$ ${(v / 1_000_000).toLocaleString("es-CO", { maximumFractionDigits: 1 })} M`;
+  if (v >= 1_000_000) return `$ ${(v / 1_000_000).toLocaleString("es-CO", { maximumFractionDigits: 2 })} M`;
   if (v >= 1_000) return `$ ${Math.round(v / 1_000)} mil`;
   return `$ ${Math.round(v)}`;
 }
