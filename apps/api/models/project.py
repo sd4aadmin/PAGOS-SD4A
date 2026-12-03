@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import String, Integer, Numeric, DateTime, Date, ForeignKey, func, UniqueConstraint, JSON
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from db.session import Base
 
@@ -35,6 +35,7 @@ class Project(Base):
     # Avance ponderado del checklist (None = checklist sin activar). Se recalcula en cada cambio de ítem.
     progress_checklist: Mapped[Decimal | None] = mapped_column("progress_checklist", Numeric(5, 2), nullable=True)
     completion_notified_at: Mapped[datetime | None] = mapped_column("completion_notified_at", DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column("finished_at", DateTime, nullable=True)  # desde cuándo está Terminado
     start_date: Mapped[datetime | None] = mapped_column("start_date", DateTime(timezone=True), nullable=True)
     estimated_date: Mapped[datetime | None] = mapped_column("estimated_date", DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column("delivered_at", DateTime(timezone=True), nullable=True)
@@ -48,6 +49,18 @@ class Project(Base):
     assigned_engineer_id: Mapped[str | None] = mapped_column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     members: Mapped[list["ProjectMember"]] = relationship("ProjectMember", back_populates="project", lazy="selectin")
+
+    @validates("status")
+    def _track_finished(self, _key, value):
+        """Anota cuándo quedó Terminado (para la antigüedad de la cartera) y lo borra si se reabre."""
+        finished = {"FINISHED", "DELIVERED", "PENDING_FINAL", "PAID"}
+        new = str(getattr(value, "value", value))
+        old = None if self.status is None else str(getattr(self.status, "value", self.status))
+        if new not in finished:
+            self.finished_at = None
+        elif old is not None and old not in finished:
+            self.finished_at = _now()
+        return value
 
 
 class ProjectMember(Base):

@@ -5,7 +5,7 @@ import Image from "next/image";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, FolderKanban, Users, CreditCard,
-  HardHat, Activity, UserCircle, ListChecks, Gauge,
+  HardHat, Activity, UserCircle, ListChecks, Gauge, Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +27,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Clientes",   href: "/admin/clients",      icon: Users,           roles: ["ADMIN"],                         group: "admin" },
   { label: "Ingenieros", href: "/engineers",           icon: HardHat,         roles: ["ADMIN", "ENGINEER"],             group: "admin" },
   { label: "Pagos",      href: "/admin/payments",     icon: CreditCard,      roles: ["ADMIN"],                         group: "admin" },
+  { label: "Cartera",    href: "/admin/receivables",  icon: Wallet,          roles: ["ADMIN"],                         group: "admin" },
   { label: "Actividad",  href: "/admin/activity",     icon: Activity,        roles: ["ADMIN", "ENGINEER"],             group: "admin" },
   { label: "Plantilla de avance", href: "/admin/progress-template", icon: ListChecks, roles: ["ADMIN"],             group: "admin" },
   { label: "Carga del equipo", href: "/admin/workload", icon: Gauge, roles: ["ADMIN"],                      group: "admin" },

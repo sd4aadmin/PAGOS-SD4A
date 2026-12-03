@@ -1042,5 +1042,51 @@ class FullFlowTest(PgCase):
                 self.assertEqual(c.get(url, headers=h_cli).status_code, 200, url)
 
 
+class ReceivablesTest(PgCase):
+    """Cartera: solo administrador; la fecha de terminado se guarda sola."""
+
+    def _admin(self):
+        return self.login("admin@example.com")
+
+    def _cartera(self):
+        r = self.client.get("/api/v1/payments/receivables", headers=self._admin())
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_solo_la_ve_el_administrador(self):
+        for correo in ("ing@example.com", "cliente@example.com"):
+            self.assertEqual(self.client.get("/api/v1/payments/receivables", headers=self.login(correo)).status_code, 403, correo)
+
+    def test_terminar_guarda_la_fecha_y_el_saldo_pasa_a_ser_exigible(self):
+        self.make_project("p_r1", "SD4A-2026-220", status="IN_PROGRESS")
+        r = self.client.patch("/api/v1/projects/p_r1", headers=self._admin(), json={"status": "FINISHED"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIsNotNone(self.sql("SELECT finished_at FROM projects WHERE id = 'p_r1'")[0][0])
+        fila = next(x for x in self._cartera()["rows"] if x["project_id"] == "p_r1")
+        self.assertEqual((fila["concept"], Decimal(fila["amount"]), fila["days"], fila["approx"]), ("Saldo", Decimal("1000000"), 0, False))
+        self.assertEqual(fila["client_name"], "Client")
+        self.client.patch("/api/v1/projects/p_r1", headers=self._admin(), json={"status": "IN_PROGRESS"})
+        self.assertIsNone(self.sql("SELECT finished_at FROM projects WHERE id = 'p_r1'")[0][0])
+
+    def test_un_terminado_sin_fecha_guardada_usa_la_ultima_modificacion_y_lo_avisa(self):
+        self.make_project("p_r2", "SD4A-2026-221", status="IN_PROGRESS")
+        self.sql("UPDATE projects SET status = 'FINISHED', updated_at = now() - interval '40 days' WHERE id = 'p_r2'")
+        fila = next(x for x in self._cartera()["rows"] if x["project_id"] == "p_r2")
+        self.assertTrue(fila["approx"])
+        self.assertIn(fila["days"], (39, 40))
+        self.assertEqual(fila["level"], "red")
+
+    def test_los_totales_suman_las_filas_y_descuentan_lo_pagado(self):
+        self.make_project("p_r3", "SD4A-2026-222", status="PENDING_ADVANCE")
+        self.sql("INSERT INTO payments (id, project_id, user_id, amount, type, status, created_at, updated_at) "
+                 "VALUES ('pay_r3', 'p_r3', 'cli', 100000, 'ADVANCE', 'CONFIRMED', now(), now())")
+        c = self._cartera()
+        fila = next(x for x in c["rows"] if x["project_id"] == "p_r3")
+        self.assertEqual(Decimal(fila["amount"]), Decimal("200000"))  # anticipo 30 % de 1.000.000 menos 100.000
+        self.assertEqual(Decimal(c["due"]), sum(Decimal(x["amount"]) for x in c["rows"]))
+        self.assertEqual(Decimal(c["due"]), Decimal(c["advance_due"]) + Decimal(c["balance_due"]))
+        self.assertEqual(Decimal(c["clients"][0]["due"]), Decimal(c["due"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,10 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
@@ -18,7 +20,9 @@ from schemas.payment import (
 from core.wompi import build_checkout_url, verify_webhook_signature, amount_to_cents
 from core.config import settings
 from core.audit import log_action
-from core.project_status import refresh_project_status
+from core.project_status import refresh_project_status, canonical_status
+from core.receivables import DebtProject, compute_receivables
+from schemas.receivables import ReceivablesOut
 import asyncio
 import core.email as mailer
 import core.admin_notify as admin_notify
@@ -215,6 +219,42 @@ async def list_all_payments(
             "project_remaining": str(max(remaining, Decimal(0))),
         })
     return output
+
+
+# ─── CARTERA (solo ADMIN) ─────────────────────────────────────────────────────
+
+def _bogota_date(value) -> date | None:
+    """Los instantes se guardan en UTC (con o sin zona): se devuelve el día calendario de Bogotá."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(ZoneInfo("America/Bogota")).date()
+
+
+@router.get("/receivables", response_model=ReceivablesOut)
+async def receivables(_: User = Depends(require_roles(Role.ADMIN)), db: AsyncSession = Depends(get_db)):
+    """Quién debe, cuánto y desde cuándo. No envía nada a nadie."""
+    rows = (await db.execute(select(Project, User.name).join(User, User.id == Project.client_id))).all()
+    paid = dict((await db.execute(
+        select(Payment.project_id, func.sum(Payment.amount))
+        .where(Payment.status == PaymentStatus.CONFIRMED).group_by(Payment.project_id)
+    )).all())
+    today = datetime.now(ZoneInfo("America/Bogota")).date()
+    debts = []
+    for project, client_name in rows:
+        finished = canonical_status(project.status) == "FINISHED"
+        # los terminados antes de guardar la fecha se estiman con la última modificación
+        approx = finished and project.finished_at is None
+        debts.append(DebtProject(
+            project_id=project.id, code=project.code, name=project.name, client_id=project.client_id,
+            client_name=client_name, status=canonical_status(project.status), total=Decimal(str(project.total_value)),
+            advance_percent=project.advance_percent, paid=Decimal(str(paid.get(project.id) or 0)),
+            created=_bogota_date(project.created_at) or today,
+            finished=_bogota_date(project.updated_at if approx else project.finished_at) if finished else None,
+            finished_approx=approx,
+        ))
+    return ReceivablesOut.from_result(compute_receivables(debts, today), today)
 
 
 # ─── LIST PAYMENTS FOR PROJECT ────────────────────────────────────────────────
