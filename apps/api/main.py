@@ -141,6 +141,11 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as seed_session:
         await ensure_template_seeded(seed_session)
         await seed_session.commit()
+    # Proyectos cuyo ingeniero era solo un perfil: se enlazan por correo a la cuenta de ingeniero
+    from core.engineer_link import link_projects_to_engineers
+    async with SessionLocal() as link_session:
+        await link_projects_to_engineers(link_session)
+        await link_session.commit()
     yield
 
 

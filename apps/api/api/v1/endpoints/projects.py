@@ -23,6 +23,14 @@ import core.email as mailer
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
+async def _engineer_account_or_400(db: AsyncSession, user_id: str) -> User:
+    """El ingeniero de un proyecto debe ser una cuenta de ingeniero activa."""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None or user.role != Role.ENGINEER or not user.is_active:
+        raise HTTPException(status_code=400, detail="El ingeniero debe ser una cuenta de ingeniero activa")
+    return user
+
+
 async def _build_out(project: Project, db: AsyncSession, paid=None) -> ProjectOut:
     """Populate client info, member ids, engineer profile y lo pagado."""
     from sqlalchemy import select as sel
@@ -43,6 +51,12 @@ async def _build_out(project: Project, db: AsyncSession, paid=None) -> ProjectOu
         ep_result = await db.execute(sel(EngineerProfile).where(EngineerProfile.id == project.engineer_profile_id))
         ep = ep_result.scalar_one_or_none()
         engineer_profile_name = ep.name if ep else None
+
+    assigned_engineer_name: str | None = None
+    if project.assigned_engineer_id:
+        assigned_engineer_name = (await db.execute(
+            sel(User.name).where(User.id == project.assigned_engineer_id)
+        )).scalar_one_or_none()
 
     if paid is None:
         paid = await confirmed_paid_total(db, project.id)
@@ -69,8 +83,8 @@ async def _build_out(project: Project, db: AsyncSession, paid=None) -> ProjectOu
         member_names=member_names,
         engineer_profile_id=project.engineer_profile_id,
         engineer_profile_name=engineer_profile_name,
-        assigned_engineer_id=None,
-        assigned_engineer_name=None,
+        assigned_engineer_id=project.assigned_engineer_id,
+        assigned_engineer_name=assigned_engineer_name,
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
@@ -139,6 +153,9 @@ async def create_project(
     if not client:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
 
+    if body.assigned_engineer_id:
+        await _engineer_account_or_400(db, body.assigned_engineer_id)
+
     code = await _next_code(db)
     project = Project(
         id=str(uuid.uuid4()),
@@ -151,6 +168,7 @@ async def create_project(
         start_date=body.start_date,
         estimated_date=body.estimated_date,
         engineer_profile_id=body.engineer_profile_id,
+        assigned_engineer_id=body.assigned_engineer_id,
     )
     db.add(project)
     # Los proyectos nuevos nacen con el checklist de avance activado (copia de la plantilla)
@@ -217,6 +235,9 @@ async def update_project(
         raise HTTPException(status_code=404, detail="Proyecto no encontrado")
 
     changes = body.model_dump(exclude_none=True)
+    # Quitar el ingeniero (null explícito) no sobrevive a exclude_none; se incluye antes del control de permisos
+    if "assigned_engineer_id" in body.model_fields_set and body.assigned_engineer_id is None:
+        changes["assigned_engineer_id"] = None
 
     # Seguridad: valor, anticipo, estado y carpeta de Drive solo los cambia un ADMIN.
     # Si un ingeniero pudiera editarlos, bajaría el valor del proyecto y el cliente
@@ -229,6 +250,8 @@ async def update_project(
         )
 
     changes.pop("progress", None)  # el avance es automático (fijo por estado)
+    if changes.get("assigned_engineer_id"):
+        await _engineer_account_or_400(db, changes["assigned_engineer_id"])
     if "status" in changes:
         changes["status"] = canonical_status(changes["status"])
 

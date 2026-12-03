@@ -73,6 +73,11 @@ async def create_user(
         company=body.company,
     )
     db.add(user)
+    await db.flush()
+    if user.role == Role.ENGINEER:
+        # los proyectos que apuntaban a un perfil con este correo pasan a esta cuenta
+        from core.engineer_link import link_projects_to_engineers
+        await link_projects_to_engineers(db)
     await db.commit()
     await db.refresh(user)
 

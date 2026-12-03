@@ -23,7 +23,7 @@ from db.session import get_db
 def _proyecto():
     return SimpleNamespace(
         id="p1", code="SD4A-2026-001", name="Proyecto", description=None, status="IN_PROGRESS",
-        total_value=Decimal("1000000"), advance_percent=30, progress=10, progress_checklist=None,
+        total_value=Decimal("1000000"), advance_percent=30, progress=10, progress_checklist=None, assigned_engineer_id=None,
         start_date=None, estimated_date=None, delivered_at=None, drive_folder_id=None,
         client_id="c1", members=[], engineer_profile_id=None, updated_at=datetime.utcnow(),
         created_at=datetime.utcnow(),

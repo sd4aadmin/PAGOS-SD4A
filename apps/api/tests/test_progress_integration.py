@@ -452,5 +452,116 @@ class ReviewFixesTest(PgCase):
         self.assertEqual(r.status_code, 422, r.text)
 
 
+class EngineerAccountTest(PgCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from models.user import User
+        from core.security import hash_password
+        from tests.pg_base import PASSWORD
+
+        async def go(s):
+            s.add(User(id="ing2", email="ing2@example.com", name="Otro Ingeniero", password_hash=hash_password(PASSWORD), role="ENGINEER"))
+        cls.with_session(go)
+
+    def _admin(self):
+        return self.login("admin@example.com")
+
+    def _crear(self, **extra):
+        from unittest import mock
+        body = {"name": "Proyecto con ingeniero", "client_id": "cli", "total_value": 3000000, "advance_percent": 30}
+        body.update(extra)
+        with mock.patch("core.email.fire"):
+            return self.client.post("/api/v1/projects", headers=self._admin(), json=body)
+
+    def test_un_proyecto_nuevo_con_ingeniero_asigna_los_items_hoja_a_esa_cuenta(self):
+        r = self._crear(assigned_engineer_id="ing")
+        self.assertEqual(r.status_code, 201, r.text)
+        body = r.json()
+        self.assertEqual(body["assigned_engineer_id"], "ing")
+        self.assertEqual(body["assigned_engineer_name"], "Engineer")
+        filas = self.sql("SELECT i.name, i.responsible_id, EXISTS (SELECT 1 FROM project_progress_items c WHERE c.parent_id = i.id) "
+                         "FROM project_progress_items i WHERE i.project_id = :p", p=body["id"])
+        self.assertEqual(len(filas), 7)
+        for nombre, responsable, tiene_hijos in filas:
+            self.assertEqual(responsable, None if tiene_hijos else "ing", nombre)
+
+    def test_un_proyecto_sin_ingeniero_deja_los_items_sin_responsable(self):
+        body = self._crear().json()
+        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p AND responsible_id IS NOT NULL",
+                                  p=body["id"])[0][0], 0)
+
+    def test_solo_una_cuenta_de_ingeniero_activa_puede_asignarse(self):
+        self.assertEqual(self._crear(assigned_engineer_id="cli").status_code, 400)
+        self.assertEqual(self._crear(assigned_engineer_id="no-existe").status_code, 400)
+        self.sql("UPDATE users SET is_active = false WHERE id = 'ing2'")
+        try:
+            self.assertEqual(self._crear(assigned_engineer_id="ing2").status_code, 400)
+        finally:
+            self.sql("UPDATE users SET is_active = true WHERE id = 'ing2'")
+
+    def test_el_administrador_cambia_y_quita_el_ingeniero_y_el_ingeniero_no(self):
+        pid = self._crear().json()["id"]
+        url = f"/api/v1/projects/{pid}"
+        self.assertEqual(self.client.patch(url, headers=self.login("ing@example.com"), json={"assigned_engineer_id": "ing"}).status_code, 403)
+        r = self.client.patch(url, headers=self._admin(), json={"assigned_engineer_id": "ing"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["assigned_engineer_id"], "ing")
+        self.assertEqual(self.client.patch(url, headers=self._admin(), json={"assigned_engineer_id": "cli"}).status_code, 400)
+        r = self.client.patch(url, headers=self._admin(), json={"assigned_engineer_id": None})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIsNone(r.json()["assigned_engineer_id"])
+
+    def test_asignar_al_ingeniero_del_proyecto_llena_solo_los_vacios_y_deja_historial(self):
+        pid = self._crear().json()["id"]
+        items = {i["name"]: i["id"] for i in self.client.get(f"/api/v1/projects/{pid}/progress", headers=self._admin()).json()["items"]}
+        url = f"/api/v1/projects/{pid}/progress/assign-engineer"
+        self.assertEqual(self.client.post(url, headers=self._admin()).status_code, 400)  # el proyecto no tiene ingeniero
+        self.client.patch(f"/api/v1/projects/{pid}/progress/items/{items['Memorias']}", headers=self._admin(), json={"responsible_id": "ing2"})
+        self.client.patch(f"/api/v1/projects/{pid}", headers=self._admin(), json={"assigned_engineer_id": "ing"})
+        r = self.client.post(url, headers=self._admin())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["assigned"], 5)   # 6 hojas menos la de Memorias, que ya tenía otro responsable
+        resp = dict(self.sql("SELECT name, responsible_id FROM project_progress_items WHERE project_id = :p", p=pid))
+        self.assertEqual(resp["Memorias"], "ing2")
+        self.assertEqual(resp["Planos"], None)
+        self.assertEqual(resp["Cantidades"], "ing")
+        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_history WHERE project_id = :p AND field = 'responsible_id' AND new_value = 'ing'",
+                                  p=pid)[0][0], 5)
+        self.assertEqual(self.client.post(url, headers=self._admin()).json()["assigned"], 0)  # idempotente
+
+    def test_asignar_al_ingeniero_solo_lo_hace_el_administrador(self):
+        for correo in ("ing@example.com", "cliente@example.com"):
+            r = self.client.post("/api/v1/projects/p1/progress/assign-engineer", headers=self.login(correo))
+            self.assertEqual(r.status_code, 403, correo)
+
+    def test_los_perfiles_se_enlazan_por_correo_con_la_cuenta_de_ingeniero(self):
+        from core.engineer_link import link_projects_to_engineers
+        self.sql("INSERT INTO engineer_profiles (id, name, email) VALUES ('ep1', 'Esteban', 'ING@example.com'), ('ep2', 'Sin cuenta', 'nadie@example.com'), ('ep3', 'Sin correo', NULL)")
+        for pid, code, ep in (("p_l1", "SD4A-2026-130", "ep1"), ("p_l2", "SD4A-2026-131", "ep2"), ("p_l3", "SD4A-2026-132", "ep3")):
+            self.make_project(pid, code)
+            self.sql("UPDATE projects SET engineer_profile_id = :e WHERE id = :p", e=ep, p=pid)
+        self.make_project("p_l4", "SD4A-2026-133")
+        self.sql("UPDATE projects SET engineer_profile_id = 'ep1', assigned_engineer_id = 'ing2' WHERE id = 'p_l4'")
+
+        async def go(s):
+            return await link_projects_to_engineers(s)
+        self.assertEqual(self.with_session(go), 1)
+        got = dict(self.sql("SELECT id, assigned_engineer_id FROM projects WHERE id IN ('p_l1', 'p_l2', 'p_l3', 'p_l4')"))
+        self.assertEqual(got, {"p_l1": "ing", "p_l2": None, "p_l3": None, "p_l4": "ing2"})
+        self.assertEqual(self.with_session(go), 0)
+
+    def test_crear_la_cuenta_de_un_ingeniero_enlaza_sus_proyectos(self):
+        self.sql("INSERT INTO engineer_profiles (id, name, email) VALUES ('ep9', 'Nuevo', 'nuevo@example.com')")
+        self.make_project("p_l9", "SD4A-2026-139")
+        self.sql("UPDATE projects SET engineer_profile_id = 'ep9' WHERE id = 'p_l9'")
+        from unittest import mock
+        with mock.patch("core.email.fire"):
+            r = self.client.post("/api/v1/users", headers=self._admin(),
+                                 json={"name": "Nuevo", "email": "nuevo@example.com", "password": "Clave-segura-1", "role": "ENGINEER"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = 'p_l9'")[0][0], r.json()["id"])
+
+
 if __name__ == "__main__":
     unittest.main()

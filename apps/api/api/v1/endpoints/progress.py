@@ -23,7 +23,7 @@ from schemas.progress import (
     WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
 )
 from core.progress_calc import Node, compute, is_leaf
-from core.progress_service import copy_template_to_project, recalc_project, log_change
+from core.progress_service import copy_template_to_project, recalc_project, log_change, project_engineer_id
 from core.project_status import canonical_status
 from core.progress_calc import display_progress
 from core.workload import WorkItem, compute_workload, DEFAULT_CAPACITY
@@ -171,6 +171,28 @@ async def activate_progress(project_id: str, db: AsyncSession = Depends(get_db),
     await recalc_project(db, project_id)
     await db.commit()
     return await _checklist_out(db, project_id)
+
+
+@router.post("/projects/{project_id}/progress/assign-engineer")
+async def assign_project_engineer(project_id: str, db: AsyncSession = Depends(get_db), user: User = ADMIN):
+    """Pone al ingeniero del proyecto como responsable de los ítems hoja activos que no tienen responsable."""
+    await _project_locked(db, project_id)
+    engineer_id = await project_engineer_id(db, project_id)
+    if engineer_id is None:
+        raise HTTPException(status_code=400, detail="El proyecto no tiene un ingeniero asignado con cuenta activa")
+    items = await _project_items(db, project_id)
+    nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
+    active_ids = {i.id for i in items if i.active}
+    assigned = 0
+    for item in items:
+        live = item.active and (item.parent_id is None or item.parent_id in active_ids)
+        if live and item.responsible_id is None and is_leaf(item.id, nodes):
+            await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id,
+                             field="responsible_id", old=None, new=engineer_id)
+            item.responsible_id = engineer_id
+            assigned += 1
+    await db.commit()
+    return {"assigned": assigned}
 
 
 @router.get("/projects/{project_id}/progress", response_model=ChecklistOut)
