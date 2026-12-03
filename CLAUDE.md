@@ -126,6 +126,9 @@ creation. Only **leaf** items (no active children) store a `percent`; a phase's 
 progress by state, `progress_for`). What clients see is always `display_progress(...)`: Terminado /
 Entregado force 100.
 
+- The engineer **assigned to a project** may read its checklist (`GET /projects/{id}/progress`) and
+  register change requests on it (`core/permissions.ensure_admin_or_project_engineer`); they cannot
+  change weights/responsibles/hours/dates, delete changes, or touch other projects.
 - All admin endpoints are ADMIN-only; engineers use `GET /progress/mine` and
   `PATCH /progress/items/{id}/percent` (own items only). Clients get **only** the integer
   `progress` in `ProjectOut` — never items, weights, hours or responsibles.

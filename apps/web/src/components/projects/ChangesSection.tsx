@@ -21,13 +21,14 @@ interface ProjectChange {
 }
 
 /**
- * Solicitudes de cambio de un proyecto. Solo el administrador las registra; el cliente
+ * Solicitudes de cambio de un proyecto. Las registra el administrador o el ingeniero asignado
+ * (eliminarlas, solo el administrador); el cliente
  * las ve y recibe un correo. Un cambio a cargo del cliente suma su valor al del proyecto;
  * uno por error de SD4A queda registrado sin cobro.
  */
 export function ChangesSection({
-  projectId, role, onChanged,
-}: { projectId: string; role: string; onChanged: () => void }) {
+  projectId, role, canRegister, onChanged,
+}: { projectId: string; role: string; canRegister: boolean; onChanged: () => void }) {
   const isAdmin = role === "ADMIN";
   const [changes, setChanges] = useState<ProjectChange[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -84,7 +85,7 @@ export function ChangesSection({
             </p>
           )}
         </div>
-        {isAdmin && (
+        {canRegister && (
           <button
             onClick={() => setShowModal(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold text-white shrink-0 hover:opacity-90 transition-opacity"
@@ -101,7 +102,7 @@ export function ChangesSection({
       )}
       {changes && changes.length === 0 && (
         <p className="text-sm text-muted-foreground">
-          {isAdmin ? "Aún no hay cambios registrados. Usa «Registrar cambio» cuando se acuerde uno con el cliente." : "No hay cambios registrados en este proyecto."}
+          {canRegister ? "Aún no hay cambios registrados. Usa «Registrar cambio» cuando se acuerde uno con el cliente." : "No hay cambios registrados en este proyecto."}
         </p>
       )}
 

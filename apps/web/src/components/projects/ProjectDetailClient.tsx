@@ -24,7 +24,7 @@ function toDateInput(iso: string | null | undefined): string {
   return iso ? iso.slice(0, 10) : "";
 }
 
-export function ProjectDetailClient({ projectId, role }: { projectId: string; role: string }) {
+export function ProjectDetailClient({ projectId, role, userId }: { projectId: string; role: string; userId: string }) {
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
@@ -114,6 +114,9 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
   }
 
   const advanceAmount = (Number(project.total_value) * project.advance_percent) / 100;
+  // El ingeniero asignado ve el checklist (sin cambiar sus valores) y registra solicitudes de cambio
+  const isProjectEngineer = role === "ENGINEER" && project.assigned_engineer_id === userId;
+  const showTabs = isAdmin || isProjectEngineer;
 
   return (
     <div className="p-4 md:p-8 space-y-6 max-w-5xl mx-auto">
@@ -205,8 +208,8 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
         </div>
       </div>
 
-      {/* ── Pestañas (solo administrador) ── */}
-      {isAdmin && (
+      {/* ── Pestañas (administrador e ingeniero asignado) ── */}
+      {showTabs && (
         <div role="tablist" aria-label="Secciones del proyecto" className="flex gap-1 border-b border-border">
           {([["resumen", "Resumen"], ["avance", "Avance"]] as const).map(([id, label]) => (
             <button
@@ -223,13 +226,15 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
         </div>
       )}
 
-      {isAdmin && tab === "avance" ? (
+      {showTabs && tab === "avance" ? (
         <div role="tabpanel" id="panel-avance" aria-labelledby="tab-avance">
           <ProgressTab
             projectId={project.id}
             projectCode={project.code}
             status={project.status}
             engineerName={project.assigned_engineer_name}
+            readOnly={!isAdmin}
+            userId={userId}
             onChanged={() => load(true)}
           />
         </div>
@@ -387,7 +392,7 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
       <FilesSection projectId={project.id} canUpload={canEdit} role={role} />
 
       {/* ── Solicitudes de cambio (el admin registra; el cliente las ve) ── */}
-      <ChangesSection projectId={project.id} role={role} onChanged={() => load(true)} />
+      <ChangesSection projectId={project.id} role={role} canRegister={isAdmin || isProjectEngineer} onChanged={() => load(true)} />
 
       {/* ── Pagos ── */}
       {role !== "ENGINEER" && <PaymentsSection project={project} role={role} />}

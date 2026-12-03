@@ -14,5 +14,5 @@ export default async function ProjectDetailPage({
 
   const { id } = await params;
 
-  return <ProjectDetailClient projectId={id} role={session.user.role} />;
+  return <ProjectDetailClient projectId={id} role={session.user.role} userId={session.user.id} />;
 }

@@ -25,6 +25,7 @@ from schemas.progress import (
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change, project_engineer_id
 from core.project_status import canonical_status
+from core.permissions import ensure_admin_or_project_engineer
 from core.progress_calc import display_progress
 from core.workload import WorkItem, compute_workload, DEFAULT_CAPACITY
 
@@ -196,9 +197,13 @@ async def assign_project_engineer(project_id: str, db: AsyncSession = Depends(ge
 
 
 @router.get("/projects/{project_id}/progress", response_model=ChecklistOut)
-async def get_progress(project_id: str, db: AsyncSession = Depends(get_db), _: User = ADMIN):
-    if (await db.execute(select(Project.id).where(Project.id == project_id))).scalar_one_or_none() is None:
+async def get_progress(project_id: str, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(require_roles(Role.ADMIN, Role.ENGINEER))):
+    """Consulta del checklist: el ADMIN y el ingeniero asignado. Modificarlo sigue siendo del ADMIN."""
+    project = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+    if project is None:
         raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+    ensure_admin_or_project_engineer(user, project)
     return await _checklist_out(db, project_id)
 
 

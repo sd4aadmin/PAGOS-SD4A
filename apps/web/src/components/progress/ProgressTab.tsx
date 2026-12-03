@@ -16,8 +16,12 @@ const FIELD_LABELS: Record<string, string> = {
 
 /** Pestaña "Avance" del proyecto (solo administrador): árbol del checklist, total e historial. */
 export function ProgressTab({
-  projectId, projectCode, status, engineerName, onChanged,
-}: { projectId: string; projectCode: string; status: ProjectStatus; engineerName?: string | null; onChanged: () => void }) {
+  projectId, projectCode, status, engineerName, readOnly = false, userId, onChanged,
+}: {
+  projectId: string; projectCode: string; status: ProjectStatus; engineerName?: string | null;
+  /** Ingeniero asignado: consulta el checklist sin cambiar valores; solo actualiza el % de sus ítems. */
+  readOnly?: boolean; userId?: string; onChanged: () => void;
+}) {
   const [data, setData] = useState<Checklist | null>(null);
   const [engineers, setEngineers] = useState<EngineerOption[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -45,11 +49,12 @@ export function ProgressTab({
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
+    if (readOnly) return; // la lista de cuentas es solo del administrador
     proxyFetch("/users?role=ENGINEER&is_active=true&limit=200")
       .then((r) => r.json())
       .then((d) => setEngineers((d.items ?? d).map((u: { id: string; name: string }) => ({ id: u.id, name: u.name }))))
       .catch(() => {});
-  }, []);
+  }, [readOnly]);
   useEffect(() => { if (showHistory) loadHistory(); }, [showHistory, loadHistory, data]);
 
   // Cada escritura devuelve el mensaje del servidor (o null) y refresca el árbol y el proyecto
@@ -84,6 +89,26 @@ export function ProgressTab({
     }
   }
 
+  async function writeOwnPercent(itemId: string, p: ItemPatch): Promise<string | null> {
+    try {
+      const res = await proxyFetch(`/progress/items/${itemId}/percent`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent: p.percent }),
+      });
+      if (!res.ok) return await apiErrorMessage(res, "No se pudo guardar el avance.");
+      await load();
+      onChanged();
+      return null;
+    } catch {
+      return NETWORK_ERROR_MESSAGE;
+    }
+  }
+
+  // Sin acceso a la lista de cuentas, los nombres de responsables salen del propio checklist
+  const shownEngineers = readOnly
+    ? [...new Map((data?.items ?? []).filter((i) => i.responsible_id)
+        .map((i) => [i.responsible_id!, { id: i.responsible_id!, name: i.responsible_name ?? "Ingeniero" }])).values()]
+    : engineers;
+
   const canActivate = status === "PENDING_ADVANCE" || status === "IN_PROGRESS";
   const total = data?.total === null || data?.total === undefined ? null : Number(data.total);
 
@@ -109,11 +134,13 @@ export function ProgressTab({
       {data && data.items.length === 0 && (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            {canActivate
+            {readOnly
+              ? "Este proyecto aún no tiene checklist de avance. Lo activa el administrador."
+              : canActivate
               ? "Este proyecto aún muestra el avance fijo por estado. Activa el checklist para llevar el avance por fases."
               : "Este proyecto no tiene checklist de avance y ya no está en Anticipo ni En curso."}
           </p>
-          {canActivate && (
+          {canActivate && !readOnly && (
             <button
               onClick={() => setShowActivate(true)}
               className="px-4 py-2 rounded-xl text-sm font-semibold text-white hover:opacity-90 transition-opacity"
@@ -127,7 +154,12 @@ export function ProgressTab({
 
       {data && data.items.length > 0 && (
         <>
-          {engineerName && (
+          {readOnly && (
+            <p className="text-xs text-muted-foreground">
+              Los pesos, responsables, horas y fechas los define el administrador. Tú actualizas el % de los ítems asignados a ti.
+            </p>
+          )}
+          {engineerName && !readOnly && (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <button
                 onClick={assignEngineer} disabled={assigning}
@@ -141,14 +173,16 @@ export function ProgressTab({
           )}
           <ProgressTree
             items={data.items}
-            engineers={engineers}
+            engineers={shownEngineers}
             weightsOk={data.weights_ok}
-            onChange={(id: string, p: ItemPatch) => write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
+            readOnlyFields={readOnly ? ["weight", "responsible_id", "estimated_hours", "target_date"] : []}
+            canEditPercent={readOnly ? (i) => i.responsible_id === userId : undefined}
+            onChange={(id: string, p: ItemPatch) => readOnly ? writeOwnPercent(id, p) : write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
             onSaveWeights={(parentId, weights) => write("/weights", "PUT", { parent_id: parentId, weights }, "No se pudieron guardar los pesos.")}
-            onAdd={(parentId, name) => write("/items", "POST", { name, parent_id: parentId }, "No se pudo agregar el ítem.")}
+            onAdd={readOnly ? undefined : (parentId, name) => write("/items", "POST", { name, parent_id: parentId }, "No se pudo agregar el ítem.")}
           />
 
-          <div className="border-t border-border pt-3">
+          {!readOnly && <div className="border-t border-border pt-3">
             <button
               onClick={() => setShowHistory((v) => !v)}
               aria-expanded={showHistory}
@@ -176,7 +210,7 @@ export function ProgressTab({
                 )}
               </div>
             )}
-          </div>
+          </div>}
         </>
       )}
 

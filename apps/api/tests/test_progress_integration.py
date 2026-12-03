@@ -594,5 +594,83 @@ class EngineerAccountTest(PgCase):
         self.assertEqual(self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p AND responsible_id IS NOT NULL", p=pid)[0][0], 0)
 
 
+class EngineerOnProjectTest(PgCase):
+    """El ingeniero asignado registra cambios y consulta el checklist de SU proyecto, sin modificar sus valores."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from models.user import User
+        from core.security import hash_password
+        from tests.pg_base import PASSWORD
+
+        async def go(s):
+            s.add(User(id="ing2", email="ing2@example.com", name="Otro Ingeniero", password_hash=hash_password(PASSWORD), role="ENGINEER"))
+        cls.with_session(go)
+
+    def _proyecto(self, pid, code):
+        self.make_project(pid, code)
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = :p", p=pid)
+        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=self.login("admin@example.com"))
+        return pid
+
+    def _cambio(self, pid, correo, responsable="CLIENT", valor=500000):
+        from unittest import mock
+        with mock.patch("core.email.fire"):
+            return self.client.post(f"/api/v1/projects/{pid}/changes", headers=self.login(correo),
+                                    json={"description": "Se agregó un piso", "responsible": responsable, "amount": valor})
+
+    def _total(self, pid):
+        return self.sql("SELECT total_value FROM projects WHERE id = :p", p=pid)[0][0]
+
+    def test_el_ingeniero_asignado_registra_cambios_y_queda_a_su_nombre(self):
+        pid = self._proyecto("p_x1", "SD4A-2026-140")
+        r = self._cambio(pid, "ing@example.com")
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["created_by_name"], "Engineer")
+        self.assertEqual(self._total(pid), Decimal("1500000"))
+        r = self._cambio(pid, "ing@example.com", responsable="SD4A", valor=0)
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(self._total(pid), Decimal("1500000"))
+
+    def test_otro_ingeniero_y_el_cliente_no_registran_cambios(self):
+        pid = self._proyecto("p_x2", "SD4A-2026-141")
+        self.assertEqual(self._cambio(pid, "ing2@example.com").status_code, 403)
+        self.assertEqual(self._cambio(pid, "cliente@example.com").status_code, 403)
+        self.assertEqual(self._total(pid), Decimal("1000000"))
+
+    def test_eliminar_un_cambio_sigue_siendo_solo_del_administrador(self):
+        pid = self._proyecto("p_x3", "SD4A-2026-142")
+        cid = self._cambio(pid, "ing@example.com").json()["id"]
+        r = self.client.delete(f"/api/v1/projects/{pid}/changes/{cid}", headers=self.login("ing@example.com"))
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self._total(pid), Decimal("1500000"))
+
+    def test_el_ingeniero_asignado_consulta_el_checklist_y_los_demas_no(self):
+        pid = self._proyecto("p_x4", "SD4A-2026-143")
+        url = f"/api/v1/projects/{pid}/progress"
+        r = self.client.get(url, headers=self.login("ing@example.com"))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(len(r.json()["items"]), 7)
+        self.assertEqual(self.client.get(url, headers=self.login("ing2@example.com")).status_code, 403)
+        self.assertEqual(self.client.get(url, headers=self.login("cliente@example.com")).status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/projects/no-existe/progress", headers=self.login("ing@example.com")).status_code, 404)
+
+    def test_el_ingeniero_asignado_no_modifica_los_valores_del_checklist(self):
+        pid = self._proyecto("p_x5", "SD4A-2026-144")
+        h = self.login("ing@example.com")
+        item = self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"][0]["id"]
+        base = f"/api/v1/projects/{pid}/progress"
+        intentos = [
+            self.client.put(f"{base}/weights", headers=h, json={"parent_id": None, "weights": []}),
+            self.client.patch(f"{base}/items/{item}", headers=h, json={"active": False}),
+            self.client.post(f"{base}/items", headers=h, json={"name": "X"}),
+            self.client.post(f"{base}/activate", headers=h),
+            self.client.post(f"{base}/assign-engineer", headers=h),
+            self.client.get(f"{base}/history", headers=h),
+        ]
+        self.assertEqual([r.status_code for r in intentos], [403] * 6)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,8 @@ interface Props {
   readOnlyFields?: ItemField[];
   /** Campos que no existen en este árbol (la plantilla no tiene responsable, horas, fecha ni %). */
   hiddenFields?: ItemField[];
+  /** Permite limitar el % a ciertos ítems (el ingeniero solo edita los suyos). */
+  canEditPercent?: (item: ChecklistItem) => boolean;
   /** El nombre se edita en la fila (plantilla). */
   renamable?: boolean;
   /** Devuelven un mensaje de error del servidor, o null si salió bien. */
@@ -35,7 +37,7 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 export function ProgressTree({
-  items, engineers, weightsOk, readOnlyFields = [], hiddenFields = [], renamable = false, onChange, onSaveWeights, onAdd,
+  items, engineers, weightsOk, readOnlyFields = [], hiddenFields = [], renamable = false, canEditPercent, onChange, onSaveWeights, onAdd,
 }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [levelError, setLevelError] = useState<Record<string, string>>({});
@@ -169,7 +171,7 @@ export function ProgressTree({
               <span className="block">% avance</span>
               <input
                 type="number" min={0} max={100} step={1} inputMode="numeric" aria-label={`Porcentaje de avance de ${item.name}`}
-                defaultValue={Math.round(pct)} key={`p-${item.id}-${Math.round(pct)}`} disabled={!editable("percent")}
+                defaultValue={Math.round(pct)} key={`p-${item.id}-${Math.round(pct)}`} disabled={!editable("percent") || (canEditPercent ? !canEditPercent(item) : false)}
                 onBlur={(e) => {
                   const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
                   if (v !== Math.round(pct)) patch(item, { percent: v });

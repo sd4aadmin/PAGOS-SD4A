@@ -1,6 +1,6 @@
 """Solicitudes de cambio de un proyecto.
 
-Solo un ADMIN las registra (ya se habló con el cliente). Si el responsable es el
+Las registra un ADMIN o el ingeniero asignado al proyecto (eliminarlas, solo el ADMIN). Si el responsable es el
 cliente, el valor del cambio se suma al valor del proyecto; si es SD4A, se registra
 sin costo. El cliente ve los cambios de su proyecto y recibe un correo al registrarse.
 """
@@ -18,6 +18,7 @@ from models.project import Project
 from models.project_change import ProjectChange
 from schemas.change import ProjectChangeCreate, ProjectChangeOut, ChangeResponsible
 from core.audit import log_action
+from core.permissions import ensure_admin_or_project_engineer
 from core.project_status import refresh_project_status, confirmed_paid_total
 from core.config import settings
 import core.email as mailer
@@ -73,16 +74,17 @@ async def list_changes(
     return [_out(c, name) for c, name in rows]
 
 
-# ─── REGISTRAR (solo ADMIN) ───────────────────────────────────────────────────
+# ─── REGISTRAR (ADMIN o el ingeniero asignado al proyecto) ────────────────────
 
 @router.post("", response_model=ProjectChangeOut, status_code=status.HTTP_201_CREATED)
 async def create_change(
     project_id: str,
     body: ProjectChangeCreate,
-    current_user: User = Depends(require_roles(Role.ADMIN)),
+    current_user: User = Depends(require_roles(Role.ADMIN, Role.ENGINEER)),
     db: AsyncSession = Depends(get_db),
 ):
     proj = await _project_or_404(project_id, db, lock=True)
+    ensure_admin_or_project_engineer(current_user, proj)
 
     if body.responsible == ChangeResponsible.CLIENT:
         proj.total_value = Decimal(str(proj.total_value)) + body.amount
