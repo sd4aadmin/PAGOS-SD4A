@@ -160,6 +160,9 @@ Entregado force 100.
   capacity; manual hours on a holiday are still allowed. `GET /progress/workload/month?month=YYYY-MM` (admin)
   returns the per-person calendar (business days only) used by the «Mes» view (`MonthCalendar.tsx`). Both views
   show the plan of **pending** work, so finished items free their hours — it is not a history.
+- Weekly summary (`core/weekly_summary.py`, `GET /progress/summary`): the engineer's home (`/dashboard`) and the
+  admin's «Resumen» tab in Carga del equipo (`?user_id=` required for admin, read-only there). Engineers only
+  get their own; no money fields. Current week plus what they ticked / change requests filed last week.
 - Admin dashboard revenue chart: bucketing and the monotone curve live in `apps/web/src/lib/revenue.ts`
   (Bogotá calendar day; the API sends UTC without zone), drawing in `components/dashboard/RevenueChart.tsx`.
 - **The project's engineer is an account**, not a profile: `projects.assigned_engineer_id` (an active

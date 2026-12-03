@@ -215,6 +215,73 @@ class MonthOut(BaseModel):
     engineers: list[MonthEngineerOut]
 
 
+class SummaryDayOut(BaseModel):
+    day: date
+    hours: Decimal
+    over: bool
+    holiday: str | None
+
+
+class SummaryItemOut(BaseModel):
+    item_id: str
+    path: str
+
+
+class SummaryProjectOut(BaseModel):
+    project_id: str
+    code: str
+    name: str
+    mine: bool
+    hours: Decimal
+    progress: int
+    end: date | None
+    overdue: bool
+    items: list[SummaryItemOut]
+
+
+class UpcomingOut(BaseModel):
+    project_id: str
+    code: str
+    name: str
+    end: date
+    days_left: int
+    progress: int
+
+
+class DoneItemOut(BaseModel):
+    project_code: str
+    path: str
+
+
+class DoneChangeOut(BaseModel):
+    project_code: str
+    description: str
+
+
+class LastWeekOut(BaseModel):
+    start: date
+    end: date
+    items: list[DoneItemOut]
+    changes: list[DoneChangeOut]
+
+
+class SummaryOut(BaseModel):
+    """Resumen semanal de un ingeniero: sin valores ni pagos."""
+    user_id: str
+    name: str
+    today: date
+    week_start: date
+    week_end: date
+    hours: Decimal
+    capacity: Decimal
+    pending_count: int
+    overdue_count: int
+    days: list[SummaryDayOut]
+    projects: list[SummaryProjectOut]
+    upcoming: list[UpcomingOut]
+    last_week: LastWeekOut
+
+
 class OverrideUpdate(BaseModel):
     user_id: str
     project_id: str

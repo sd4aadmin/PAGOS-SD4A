@@ -16,13 +16,15 @@ from db.session import get_db
 from deps import require_roles
 from models.user import User, Role
 from models.project import Project
+from models.project_change import ProjectChange
 from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory, EngineerCapacity, WorkloadOverride
 from schemas.progress import (
     WeightsUpdate, TemplateItemCreate, TemplateItemPatch, ProjectItemCreate, ItemPatch,
     TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut, PercentUpdate, PercentOut, MineItemOut,
     WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
     CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate, MonthOut, MonthDayOut, MonthCellOut,
-    MonthEngineerOut, MonthProjectOut,
+    MonthEngineerOut, MonthProjectOut, SummaryOut, SummaryDayOut, SummaryItemOut, SummaryProjectOut, UpcomingOut,
+    DoneItemOut, DoneChangeOut, LastWeekOut,
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change
@@ -34,6 +36,7 @@ from core.permissions import ensure_admin_or_project_engineer
 from core.progress_calc import display_progress
 from core.workload import WorkProject, compute_workload, week_start, month_week_starts, business_days, DEFAULT_CAPACITY
 from core.holidays import colombian_holidays
+from core.weekly_summary import build_summary
 
 router = APIRouter(tags=["progress"])
 
@@ -582,3 +585,79 @@ async def set_workload_override(body: OverrideUpdate, db: AsyncSession = Depends
     else:
         row.hours = body.hours
     await db.commit()
+
+
+# ─── RESUMEN SEMANAL ──────────────────────────────────────────────────────────
+
+async def _last_week(db: AsyncSession, user_id: str, monday: date) -> LastWeekOut:
+    """Lo que la persona marcó como terminado (y sigue así) y los cambios que registró la semana pasada."""
+    start = monday - timedelta(days=7)
+    # las marcas de tiempo son UTC sin zona; la semana va en hora de Bogotá (UTC-5)
+    since, until = (datetime(d.year, d.month, d.day, 5) for d in (start, monday))
+    rows = (await db.execute(
+        select(ProjectProgressHistory.item_id, ProjectProgressItem, Project.code)
+        .join(ProjectProgressItem, ProjectProgressItem.id == ProjectProgressHistory.item_id)
+        .join(Project, Project.id == ProjectProgressHistory.project_id)
+        .where(ProjectProgressHistory.user_id == user_id, ProjectProgressHistory.field == "percent",
+               ProjectProgressHistory.new_value == "100", ProjectProgressItem.percent >= 100,
+               Project.assigned_engineer_id == user_id,
+               ProjectProgressHistory.created_at >= since, ProjectProgressHistory.created_at < until)
+        .order_by(Project.code, ProjectProgressHistory.created_at)
+    )).all()
+    parents = {i.parent_id for _, i, _ in rows if i.parent_id}
+    names = dict((await db.execute(
+        select(ProjectProgressItem.id, ProjectProgressItem.name).where(ProjectProgressItem.id.in_(parents))
+    )).all()) if parents else {}
+    done: dict[str, DoneItemOut] = {}
+    for item_id, item, code in rows:
+        path = f"{names[item.parent_id]} › {item.name}" if item.parent_id in names else item.name
+        done[item_id] = DoneItemOut(project_code=code, path=path)
+    changes = (await db.execute(
+        select(Project.code, ProjectChange.description)
+        .join(Project, Project.id == ProjectChange.project_id)
+        .where(ProjectChange.created_by == user_id, Project.assigned_engineer_id == user_id,
+               ProjectChange.created_at >= since, ProjectChange.created_at < until)
+        .order_by(ProjectChange.created_at)
+    )).all()
+    return LastWeekOut(start=start, end=monday - timedelta(days=1), items=list(done.values()),
+                       changes=[DoneChangeOut(project_code=c, description=d) for c, d in changes])
+
+
+@router.get("/progress/summary", response_model=SummaryOut)
+async def weekly_summary(user_id: str | None = None, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_roles(Role.ADMIN, Role.ENGINEER))):
+    if user.role == Role.ENGINEER:
+        if user_id not in (None, user.id):
+            raise HTTPException(status_code=403, detail="Solo puedes ver tu propio resumen")
+        target = user
+    else:
+        if not user_id:
+            raise HTTPException(status_code=400, detail="Indica el ingeniero")
+        target = (await db.execute(select(User).where(
+            User.id == user_id, User.role == Role.ENGINEER, User.is_active.is_(True)))).scalar_one_or_none()
+        if target is None:
+            raise HTTPException(status_code=404, detail="Ingeniero no encontrado")
+
+    today = _bogota_today()
+    monday = week_start(today)
+    until = monday + timedelta(days=7)
+    _engineers, caps, work, overrides = await _workload_inputs(db, monday, until)
+    assigned = {p.id for p in await _live_projects(db) if p.assigned_engineer_id == target.id}
+    items: dict[str, list] = {}
+    for item, project, path in await _live_leaf_rows(db):
+        if project.id in assigned and item.percent < 100:
+            items.setdefault(project.id, []).append((item.id, path))
+    s = build_summary(target.id, work, caps.get(target.id, DEFAULT_CAPACITY), today, overrides,
+                      _holidays(monday, until), assigned, items)
+    return SummaryOut(
+        user_id=target.id, name=target.name, today=today, week_start=s.week_start, week_end=s.week_end,
+        hours=s.hours, capacity=s.capacity, pending_count=s.pending_count, overdue_count=s.overdue_count,
+        days=[SummaryDayOut(day=d.day, hours=d.hours, over=d.over, holiday=d.holiday) for d in s.days],
+        projects=[SummaryProjectOut(
+            project_id=p.project_id, code=p.code, name=p.name, mine=p.mine, hours=p.hours, progress=p.progress,
+            end=p.end, overdue=p.overdue, items=[SummaryItemOut(item_id=i, path=t) for i, t in p.items],
+        ) for p in s.projects],
+        upcoming=[UpcomingOut(project_id=u.project_id, code=u.code, name=u.name, end=u.end,
+                              days_left=u.days_left, progress=u.progress) for u in s.upcoming],
+        last_week=await _last_week(db, target.id, monday),
+    )

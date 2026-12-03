@@ -5,6 +5,7 @@ import { AlertTriangle, Clock, Loader2, Users } from "lucide-react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
 import { MonthCalendar } from "@/components/progress/MonthCalendar";
+import { WeeklySummary } from "@/components/progress/WeeklySummary";
 
 type Level = "green" | "amber" | "red";
 
@@ -44,7 +45,8 @@ const h = (v: string | number) => `${num(v)} h`;
 export function WorkloadBoard() {
   const [data, setData] = useState<Workload | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<"weeks" | "month">("weeks");
+  const [view, setView] = useState<"weeks" | "month" | "summary">("weeks");
+  const [person, setPerson] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -72,7 +74,7 @@ export function WorkloadBoard() {
       </div>
 
       <div role="group" aria-label="Vista" className="inline-flex bg-muted rounded-full p-0.5">
-        {([["weeks", "Semanas"], ["month", "Mes"]] as const).map(([id, label]) => (
+        {([["weeks", "Semanas"], ["month", "Mes"], ["summary", "Resumen"]] as const).map(([id, label]) => (
           <button key={id} type="button" aria-pressed={view === id} onClick={() => { setView(id); if (id === "weeks") load(); }}
             className={"px-4 py-1.5 rounded-full text-sm font-semibold " + (view === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
             {label}
@@ -81,6 +83,24 @@ export function WorkloadBoard() {
       </div>
 
       {view === "month" && <MonthCalendar />}
+
+      {view === "summary" && data && (data.engineers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No hay ingenieros activos.</p>
+      ) : (
+        <div className="space-y-4">
+          <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            Ingeniero
+            <select value={person || data.engineers[0].user_id} onChange={(e) => setPerson(e.target.value)}
+              className="rounded-lg border border-border bg-card text-foreground px-3 py-1.5 text-sm">
+              {data.engineers.map((e) => <option key={e.user_id} value={e.user_id}>{e.name}</option>)}
+            </select>
+          </label>
+          <WeeklySummary userId={person || data.engineers[0].user_id} />
+        </div>
+      ))}
+      {view === "summary" && !data && (error
+        ? <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>
+        : <p className="text-sm text-muted-foreground">Cargando…</p>)}
 
       {view === "weeks" && <>
       {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}

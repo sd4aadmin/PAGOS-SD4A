@@ -1139,5 +1139,73 @@ class MonthCalendarTest(PgCase):
             self.assertEqual(self._mes(malo).status_code, 422, malo)
 
 
+class WeeklySummaryTest(PgCase):
+    """Resumen semanal del ingeniero."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from models.user import User
+        from core.security import hash_password
+        from tests.pg_base import PASSWORD
+
+        async def go(s):
+            s.add(User(id="ing2", email="ing2@example.com", name="ing2", password_hash=hash_password(PASSWORD), role="ENGINEER"))
+        cls.with_session(go)
+        today = datetime.now(ZoneInfo("America/Bogota")).date()
+        cls.lunes = today - timedelta(days=today.weekday())
+        admin = cls.login("admin@example.com")
+        for pid, code, who in (("p_w1", "SD4A-2026-200", "ing"), ("p_w2", "SD4A-2026-201", "ing2")):
+            cls.make_project(pid, code)
+            cls.sql("UPDATE projects SET assigned_engineer_id = :u WHERE id = :p", u=who, p=pid)
+            cls.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=admin)
+        items = cls.client.get("/api/v1/projects/p_w1/progress", headers=admin).json()["items"]
+        cls.hojas = [i["id"] for i in items if i["is_leaf"]]
+
+    def _resumen(self, correo="ing@example.com", query=""):
+        return self.client.get("/api/v1/progress/summary" + query, headers=self.login(correo))
+
+    def test_1_el_ingeniero_ve_solo_sus_proyectos_con_sus_pendientes_y_sin_valores(self):
+        r = self._resumen()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["week_start"], self.lunes.isoformat())
+        self.assertEqual([p["project_id"] for p in body["projects"]], ["p_w1"])  # sin fecha de entrega: sale igual
+        self.assertEqual({i["item_id"] for i in body["projects"][0]["items"]}, set(self.hojas))
+        self.assertEqual(body["pending_count"], len(self.hojas))
+        self.assertNotIn("total_value", r.text)
+
+    def test_2_permisos(self):
+        self.assertEqual(self._resumen(query="?user_id=ing2").status_code, 403)
+        self.assertEqual(self._resumen("cliente@example.com").status_code, 403)
+        self.assertEqual(self._resumen("admin@example.com").status_code, 400)
+        self.assertEqual(self._resumen("admin@example.com", "?user_id=cli").status_code, 404)
+        r = self._resumen("admin@example.com", "?user_id=ing2")
+        self.assertEqual([p["project_id"] for p in r.json()["projects"]], ["p_w2"])
+
+    def test_3_la_semana_pasada_cuenta_lo_que_marco_y_sus_cambios(self):
+        from unittest import mock
+        h = self.login("ing@example.com")
+        with mock.patch("core.email.fire"):
+            for item in self.hojas[:3]:
+                self.assertEqual(self.client.patch(f"/api/v1/progress/items/{item}/percent", headers=h,
+                                                   json={"percent": 100}).status_code, 200)
+            self.client.patch(f"/api/v1/progress/items/{self.hojas[2]}/percent", headers=h, json={"percent": 0})  # se arrepintió
+            self.assertEqual(self.client.post("/api/v1/projects/p_w1/changes", headers=h, json={
+                "description": "Se agregó un piso", "responsible": "SD4A", "amount": 0}).status_code, 201)
+        # lo de hoy no es de la semana pasada
+        self.assertEqual(self._resumen().json()["last_week"]["items"], [])
+        from datetime import datetime, timedelta
+        martes = datetime(self.lunes.year, self.lunes.month, self.lunes.day, 15) - timedelta(days=6)
+        self.sql("UPDATE project_progress_history SET created_at = :t WHERE project_id = 'p_w1'", t=martes)
+        self.sql("UPDATE project_changes SET created_at = :t WHERE project_id = 'p_w1'", t=martes)
+        ultima = self._resumen().json()["last_week"]
+        self.assertEqual(len(ultima["items"]), 2)
+        self.assertEqual(ultima["items"][0]["project_code"], "SD4A-2026-200")
+        self.assertEqual([c["description"] for c in ultima["changes"]], ["Se agregó un piso"])
+
+
 if __name__ == "__main__":
     unittest.main()
