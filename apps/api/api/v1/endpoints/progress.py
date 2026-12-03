@@ -349,7 +349,9 @@ async def _live_leaf_rows(db: AsyncSession):
         nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
         names = {i.id: i.name for i in items}
         active_ids = {i.id for i in items if i.active}
-        for i in items:
+        orders = {i.id: i.sort_order for i in items}
+        # orden del checklist: por fase y, dentro de ella, por subfase
+        for i in sorted(items, key=lambda x: (orders.get(x.parent_id, x.sort_order), x.sort_order if x.parent_id else 0)):
             # un ítem cuenta solo si él y su fase están activos (compute() ignora los hijos de una fase inactiva)
             if i.active and (i.parent_id is None or i.parent_id in active_ids) and is_leaf(i.id, nodes):
                 path = names[i.parent_id] + " › " + i.name if i.parent_id else i.name
