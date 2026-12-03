@@ -129,6 +129,7 @@ class DayTotalOut(BaseModel):
     day: date
     hours: Decimal
     over: bool
+    holiday: str | None = None
 
 
 class WeekLoadOut(BaseModel):
@@ -175,6 +176,43 @@ class WorkloadOut(BaseModel):
     engineers: list[EngineerLoadOut]
     alerts: AlertsOut
     projects: list[ProjectRefOut]        # proyectos vivos, para programar horas a mano
+
+
+class MonthDayOut(BaseModel):
+    date: date
+    holiday: str | None
+
+
+class MonthProjectOut(BaseModel):
+    project_id: str
+    code: str
+    name: str
+    hours: Decimal
+    manual: bool
+
+
+class MonthCellOut(BaseModel):
+    date: date
+    hours: Decimal
+    over: bool
+    projects: list[MonthProjectOut]
+
+
+class MonthEngineerOut(BaseModel):
+    user_id: str
+    name: str
+    daily_capacity: Decimal
+    capacity: Decimal             # días hábiles sin festivos × capacidad diaria
+    scheduled: Decimal
+    free: Decimal
+    days: list[MonthCellOut]
+
+
+class MonthOut(BaseModel):
+    month: str
+    today: date
+    days: list[MonthDayOut]
+    engineers: list[MonthEngineerOut]
 
 
 class OverrideUpdate(BaseModel):

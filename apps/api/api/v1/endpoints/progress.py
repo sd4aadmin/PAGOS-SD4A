@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +21,8 @@ from schemas.progress import (
     WeightsUpdate, TemplateItemCreate, TemplateItemPatch, ProjectItemCreate, ItemPatch,
     TemplateItemOut, TemplateOut, ItemOut, ChecklistOut, HistoryOut, PercentUpdate, PercentOut, MineItemOut,
     WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
-    CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate,
+    CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate, MonthOut, MonthDayOut, MonthCellOut,
+    MonthEngineerOut, MonthProjectOut,
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change
@@ -31,7 +32,8 @@ from core.config import settings
 import core.email as mailer
 from core.permissions import ensure_admin_or_project_engineer
 from core.progress_calc import display_progress
-from core.workload import WorkProject, compute_workload, week_start, DEFAULT_CAPACITY
+from core.workload import WorkProject, compute_workload, week_start, month_week_starts, business_days, DEFAULT_CAPACITY
+from core.holidays import colombian_holidays
 
 router = APIRouter(tags=["progress"])
 
@@ -456,26 +458,39 @@ async def _work_projects(db: AsyncSession, active_ids: set[str]) -> list[WorkPro
     ]
 
 
+async def _workload_inputs(db: AsyncSession, first: date, until: date):
+    """Ingenieros activos, su capacidad, los proyectos vivos y las horas manuales del rango [first, until)."""
+    engineers = (await db.execute(
+        select(User).where(User.role == Role.ENGINEER, User.is_active.is_(True)).order_by(User.name)
+    )).scalars().all()
+    capacities = {c.user_id: Decimal(c.weekly_hours) for c in (await db.execute(select(EngineerCapacity))).scalars().all()}
+    caps = {e.id: capacities.get(e.id, DEFAULT_CAPACITY) for e in engineers}
+    overrides = {
+        (o.user_id, o.project_id, o.day): Decimal(o.hours)
+        for o in (await db.execute(
+            select(WorkloadOverride).where(WorkloadOverride.day >= first, WorkloadOverride.day < until)
+        )).scalars().all()
+    }
+    work = await _work_projects(db, {e.id for e in engineers})
+    return engineers, caps, work, overrides
+
+
+def _holidays(first: date, until: date) -> dict:
+    out: dict = {}
+    for year in range(first.year, until.year + 1):
+        out.update(colombian_holidays(year))
+    return out
+
+
 @router.get("/progress/workload", response_model=WorkloadOut)
 async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: User = ADMIN):
     weeks = max(1, min(weeks, 12))
     today = _bogota_today()
-    engineers = (await db.execute(
-        select(User).where(User.role == Role.ENGINEER, User.is_active.is_(True)).order_by(User.name)
-    )).scalars().all()
-    active_ids = {e.id for e in engineers}
-    capacities = {c.user_id: Decimal(c.weekly_hours) for c in (await db.execute(select(EngineerCapacity))).scalars().all()}
-    caps = {e.id: capacities.get(e.id, DEFAULT_CAPACITY) for e in engineers}
     first = week_start(today)
-    overrides = {
-        (o.user_id, o.project_id, o.day): Decimal(o.hours)
-        for o in (await db.execute(
-            select(WorkloadOverride).where(WorkloadOverride.day >= first, WorkloadOverride.day < first + timedelta(weeks=weeks))
-        )).scalars().all()
-    }
-
-    work = await _work_projects(db, active_ids)
-    result = compute_workload(work, caps, today, overrides, weeks)
+    until = first + timedelta(weeks=weeks)
+    engineers, caps, work, overrides = await _workload_inputs(db, first, until)
+    holidays = _holidays(first, until)
+    result = compute_workload(work, caps, today, overrides, weeks, holidays=holidays)
     names = {e.id: e.name for e in engineers}
     return WorkloadOut(
         today=today,
@@ -486,7 +501,7 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
                 weeks=[
                     WeekLoadOut(
                         week_start=w.week_start, hours=w.hours, level=w.level,
-                        days=[DayTotalOut(day=d.day, hours=d.hours, over=d.over) for d in w.days],
+                        days=[DayTotalOut(day=d.day, hours=d.hours, over=d.over, holiday=holidays.get(d.day)) for d in w.days],
                         projects=[
                             ProjectRowOut(project_id=r.project_id, code=r.code, name=r.name,
                                           days=[CellOut(day=c.day, hours=c.hours, manual=c.manual) for c in r.days])
@@ -507,6 +522,42 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
         ),
         projects=[ProjectRefOut(project_id=p.project_id, code=p.code, name=p.name) for p in work],
     )
+
+
+@router.get("/progress/workload/month", response_model=MonthOut)
+async def month_calendar(month: str = Query(..., pattern=r"^20[2-9]\d-(0[1-9]|1[0-2])$"),
+                         db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    """Calendario del mes por persona: horas de cada día hábil y en qué proyectos."""
+    year, number = (int(x) for x in month.split("-"))
+    starts = month_week_starts(year, number)
+    until = starts[-1] + timedelta(weeks=1)
+    engineers, caps, work, overrides = await _workload_inputs(db, starts[0], until)
+    holidays = _holidays(starts[0], until)
+    today = _bogota_today()
+    result = compute_workload(work, caps, today, overrides, len(starts), first_week=starts[0], holidays=holidays)
+    days = [d for monday in starts for d in business_days(monday, monday + timedelta(days=4))
+            if d.year == year and d.month == number]
+    names = {e.id: e.name for e in engineers}
+
+    people = []
+    for e in result.engineers:
+        daily = e.weekly_capacity / 5
+        totals = {d.day: d for w in e.weeks for d in w.days}
+        detail: dict = {}
+        for w in e.weeks:
+            for row in w.projects:
+                for c in row.days:
+                    if c.hours > 0 or c.manual:
+                        detail.setdefault(c.day, []).append(MonthProjectOut(
+                            project_id=row.project_id, code=row.code, name=row.name, hours=c.hours, manual=c.manual))
+        capacity = daily * sum(1 for d in days if d not in holidays)
+        scheduled = sum((totals[d].hours for d in days), Decimal("0"))
+        people.append(MonthEngineerOut(
+            user_id=e.user_id, name=names.get(e.user_id, e.user_id), daily_capacity=daily, capacity=capacity,
+            scheduled=scheduled, free=max(Decimal("0"), capacity - scheduled),
+            days=[MonthCellOut(date=d, hours=totals[d].hours, over=totals[d].over, projects=detail.get(d, [])) for d in days],
+        ))
+    return MonthOut(month=month, today=today, days=[MonthDayOut(date=d, holiday=holidays.get(d)) for d in days], engineers=people)
 
 
 @router.put("/progress/workload/override", status_code=status.HTTP_204_NO_CONTENT)

@@ -4,13 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Clock, Loader2, Users } from "lucide-react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
+import { MonthCalendar } from "@/components/progress/MonthCalendar";
 
 type Level = "green" | "amber" | "red";
 
 interface Cell { day: string; hours: string | number; manual: boolean }
 interface ProjectRef { project_id: string; code: string; name: string }
 interface ProjectRow extends ProjectRef { days: Cell[] }
-interface DayTotal { day: string; hours: string | number; over: boolean }
+interface DayTotal { day: string; hours: string | number; over: boolean; holiday?: string | null }
 interface Week { week_start: string; hours: string | number; level: Level; days: DayTotal[]; projects: ProjectRow[] }
 interface Engineer { user_id: string; name: string; weekly_capacity: string | number; weeks: Week[]; overdue_items: number }
 interface Workload {
@@ -43,6 +44,7 @@ const h = (v: string | number) => `${num(v)} h`;
 export function WorkloadBoard() {
   const [data, setData] = useState<Workload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<"weeks" | "month">("weeks");
 
   const load = useCallback(async () => {
     try {
@@ -58,7 +60,7 @@ export function WorkloadBoard() {
   useEffect(() => { load(); }, [load]);
 
   return (
-    <div className="p-4 md:p-8 space-y-6 max-w-5xl mx-auto">
+    <div className="p-4 md:p-8 space-y-6 max-w-6xl mx-auto">
       <div>
         <h1 className="text-2xl font-black text-foreground flex items-center gap-2">
           <Users className="w-6 h-6" style={{ color: "#0A7881" }} aria-hidden="true" /> Carga del equipo
@@ -69,6 +71,18 @@ export function WorkloadBoard() {
         </p>
       </div>
 
+      <div role="group" aria-label="Vista" className="inline-flex bg-muted rounded-full p-0.5">
+        {([["weeks", "Semanas"], ["month", "Mes"]] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={view === id} onClick={() => { setView(id); if (id === "weeks") load(); }}
+            className={"px-4 py-1.5 rounded-full text-sm font-semibold " + (view === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view === "month" && <MonthCalendar />}
+
+      {view === "weeks" && <>
       {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
       {!error && data === null && (
         <p className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> Cargando…</p>
@@ -93,6 +107,7 @@ export function WorkloadBoard() {
           </p>
         </>
       )}
+      </>}
     </div>
   );
 }
@@ -277,7 +292,7 @@ function WeekDetail({
             <tr className="text-xs text-muted-foreground">
               <th scope="col" className="text-left font-semibold py-1.5 pr-2">Proyecto</th>
               {week.days.map((d, i) => (
-                <th key={d.day} scope="col" className="font-semibold px-1 w-20">{WEEKDAYS[i]}<span className="block font-normal">{shortDate(d.day)}</span></th>
+                <th key={d.day} scope="col" title={d.holiday ?? undefined} className={"font-semibold px-1 w-20 " + (d.holiday ? "bg-muted rounded-t-lg" : "")}>{WEEKDAYS[i]}<span className="block font-normal">{shortDate(d.day)}</span>{d.holiday && <span className="block text-[10px] font-normal">festivo</span>}</th>
               ))}
               <th scope="col" className="font-semibold px-1 text-right">Total</th>
             </tr>

@@ -709,6 +709,20 @@ class EngineerSeesOwnProjectsTest(PgCase):
         self.assertNotIn("p_ajeno", proyectos)
 
 
+def habiles(lunes):
+    """Días de la semana (lun–vie) que no son festivo en Colombia."""
+    from datetime import timedelta
+    from core.holidays import colombian_holidays
+    dias = [lunes + timedelta(days=n) for n in range(5)]
+    return [d for d in dias if d not in colombian_holidays(d.year)]
+
+
+def por_dia(lunes, horas):
+    from datetime import timedelta
+    laborables = habiles(lunes)
+    return [Decimal(horas) if lunes + timedelta(days=n) in laborables else Decimal("0") for n in range(5)]
+
+
 class AutoHoursTest(PgCase):
     """8 horas diarias repartidas entre los proyectos del ingeniero, con ajuste manual por día."""
 
@@ -745,11 +759,12 @@ class AutoHoursTest(PgCase):
 
     def test_1_dos_proyectos_se_reparten_las_8_horas_sin_escribir_nada(self):
         s = self._semana()
-        self.assertEqual(Decimal(str(s["hours"])), Decimal("40"))
-        self.assertEqual(self._horas(s, "p_h1"), [Decimal("4")] * 5)
-        self.assertEqual(self._horas(s, "p_h2"), [Decimal("4")] * 5)
+        self.assertEqual(Decimal(str(s["hours"])), Decimal(8 * len(habiles(self.lunes))))
+        self.assertEqual(self._horas(s, "p_h1"), por_dia(self.lunes, "4"))
+        self.assertEqual(self._horas(s, "p_h2"), por_dia(self.lunes, "4"))
 
     def test_2_el_ajuste_manual_manda_y_se_puede_quitar(self):
+        self.assertEqual(habiles(self.lunes)[0], self.lunes, "la prueba necesita un lunes laborable")
         r = self._ajustar(6)
         self.assertEqual(r.status_code, 204, r.text)
         s = self._semana()
@@ -777,7 +792,7 @@ class AutoHoursTest(PgCase):
             if it["is_leaf"]:
                 self.client.patch(f"/api/v1/progress/items/{it['id']}/percent", headers=h, json={"percent": 100})
         s = self._semana()
-        self.assertEqual(self._horas(s, "p_h1"), [Decimal("8")] * 5)
+        self.assertEqual(self._horas(s, "p_h1"), por_dia(self.lunes, "8"))
         self.assertEqual(self._horas(s, "p_h2"), [])
 
     def test_5_borrar_un_proyecto_con_horas_manuales_no_falla(self):
@@ -993,7 +1008,7 @@ class FullFlowTest(PgCase):
             carga = c.get("/api/v1/progress/workload", headers=admin).json()
             eng = next(e for e in carga["engineers"] if e["user_id"] == ing.json()["id"])
             semana = next(w for w in eng["weeks"] if w["week_start"] == lunes.isoformat())
-            self.assertEqual(Decimal(str(semana["hours"])), Decimal("40"))
+            self.assertEqual(Decimal(str(semana["hours"])), Decimal(8 * len(habiles(lunes))))
 
             def entrar(email):
                 r = c.post("/api/v1/auth/login", json={"email": email, "password": "Clave-segura-1"})
@@ -1086,6 +1101,42 @@ class ReceivablesTest(PgCase):
         self.assertEqual(Decimal(c["due"]), sum(Decimal(x["amount"]) for x in c["rows"]))
         self.assertEqual(Decimal(c["due"]), Decimal(c["advance_due"]) + Decimal(c["balance_due"]))
         self.assertEqual(Decimal(c["clients"][0]["due"]), Decimal(c["due"]))
+
+
+class MonthCalendarTest(PgCase):
+    """Calendario mensual por persona."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.sql("UPDATE projects SET assigned_engineer_id = 'ing', start_date = '2026-12-07 00:00+00', "
+                "estimated_date = '2026-12-11 00:00+00' WHERE id = 'p1'")
+
+    def _mes(self, mes="2026-12", correo="admin@example.com"):
+        return self.client.get(f"/api/v1/progress/workload/month?month={mes}", headers=self.login(correo))
+
+    def test_devuelve_los_dias_habiles_del_mes_con_festivos_y_detalle_por_proyecto(self):
+        r = self._mes()
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        dias = {d["date"]: d["holiday"] for d in body["days"]}
+        self.assertEqual((len(dias), min(dias), max(dias)), (23, "2026-12-01", "2026-12-31"))
+        self.assertEqual(dias["2026-12-08"], "Inmaculada Concepción")
+        eng = next(e for e in body["engineers"] if e["user_id"] == "ing")
+        celdas = {c["date"]: c for c in eng["days"]}
+        self.assertEqual(Decimal(str(celdas["2026-12-07"]["hours"])), Decimal("8"))
+        self.assertEqual(celdas["2026-12-07"]["projects"][0]["code"], "SD4A-2026-001")
+        self.assertEqual(Decimal(str(celdas["2026-12-08"]["hours"])), Decimal("0"))
+        # 23 días hábiles menos 2 festivos = 21 días × 8 h; programadas 4 días (7, 9, 10 y 11)
+        self.assertEqual(Decimal(str(eng["capacity"])), Decimal("168"))
+        self.assertEqual(Decimal(str(eng["scheduled"])), Decimal("32"))
+        self.assertEqual(Decimal(str(eng["free"])), Decimal("136"))
+
+    def test_solo_el_administrador_y_el_mes_debe_ser_valido(self):
+        self.assertEqual(self._mes(correo="ing@example.com").status_code, 403)
+        self.assertEqual(self._mes(correo="cliente@example.com").status_code, 403)
+        for malo in ("2026-13", "hola", "1990-01"):
+            self.assertEqual(self._mes(malo).status_code, 422, malo)
 
 
 if __name__ == "__main__":

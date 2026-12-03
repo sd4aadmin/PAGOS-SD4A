@@ -7,6 +7,9 @@ está activo entre su inicio (o desde hoy, si no lo tiene) y su entrega. Si la e
 pendiente, ocupa los días que quedan de la semana actual. Sin fecha de entrega no ocupa horas (sale en las
 alertas). Cuando se marca todo como hecho, el proyecto deja de ocupar horas.
 
+**Festivos:** no reciben horas automáticas y no cuentan como capacidad (las horas manuales sí se respetan y
+marcan el día como excedido).
+
 **Manual:** las horas escritas para (persona, proyecto, día) mandan; lo que quede de la capacidad de ese día se
 reparte entre los demás proyectos automáticos. Si lo manual supera la capacidad, el día se marca excedido.
 
@@ -134,7 +137,15 @@ def _is_active(project: WorkProject, day: date, today: date) -> bool:
     return start <= day <= project.end
 
 
-def _week(user_id: str, projects: list, monday: date, capacity: Decimal, today: date, overrides: dict) -> WeekLoad:
+def month_week_starts(year: int, month: int) -> list[date]:
+    """Lunes de las semanas que tienen algún día hábil dentro del mes."""
+    first = date(year, month, 1)
+    following = date(year + (month == 12), month % 12 + 1, 1)
+    return sorted({week_start(d) for d in business_days(first, following - timedelta(days=1))})
+
+
+def _week(user_id: str, projects: list, monday: date, capacity: Decimal, today: date, overrides: dict,
+          holidays) -> WeekLoad:
     daily = capacity / DAYS_PER_WEEK
     days = [monday + timedelta(days=n) for n in range(DAYS_PER_WEEK)]
     cells: dict[str, dict[date, Cell]] = {}
@@ -143,13 +154,14 @@ def _week(user_id: str, projects: list, monday: date, capacity: Decimal, today: 
     for day in days:
         manual = {p.project_id: overrides[(user_id, p.project_id, day)]
                   for p in projects if (user_id, p.project_id, day) in overrides}
+        day_capacity = ZERO if day in holidays else daily
         auto = [p for p in projects
-                if p.project_id not in manual and p.pending.get(user_id) and _is_active(p, day, today)]
+                if day not in holidays and p.project_id not in manual and p.pending.get(user_id) and _is_active(p, day, today)]
         manual_total = sum(manual.values(), ZERO)
-        rest = max(ZERO, daily - manual_total) if auto else ZERO
+        rest = max(ZERO, day_capacity - manual_total) if auto else ZERO
         total = manual_total + rest  # exacto: sin sumar partes redondeadas (8/3 no debe "exceder" el día)
         week_total += total
-        totals.append(DayTotal(day, total, total > daily))
+        totals.append(DayTotal(day, total, total > day_capacity))
         for pid, h in manual.items():
             cells.setdefault(pid, {})[day] = Cell(day, h, True)
         for p in auto:
@@ -159,7 +171,8 @@ def _week(user_id: str, projects: list, monday: date, capacity: Decimal, today: 
         ProjectRow(p.project_id, p.code, p.name, [cells[p.project_id].get(d, Cell(d, ZERO, False)) for d in days])
         for p in sorted(projects, key=lambda x: x.code) if p.project_id in cells
     ]
-    return WeekLoad(monday, week_total, level(week_total, capacity), totals, rows)
+    available = daily * sum(1 for d in days if d not in holidays)
+    return WeekLoad(monday, week_total, level(week_total, available), totals, rows)
 
 
 def _expected_percent(project: WorkProject, today: date) -> Decimal | None:
@@ -170,8 +183,9 @@ def _expected_percent(project: WorkProject, today: date) -> Decimal | None:
     return max(ZERO, min(Decimal("100"), Decimal(elapsed) * 100 / Decimal(total)))
 
 
-def compute_workload(projects: list, capacities: dict, today: date, overrides: dict, weeks: int = 6) -> WorkloadResult:
-    first = week_start(today)
+def compute_workload(projects: list, capacities: dict, today: date, overrides: dict, weeks: int = 6,
+                     first_week: date | None = None, holidays=frozenset()) -> WorkloadResult:
+    first = first_week or week_start(today)
     week_starts = [first + timedelta(weeks=n) for n in range(weeks)]
 
     user_ids = list(capacities)
@@ -183,7 +197,7 @@ def compute_workload(projects: list, capacities: dict, today: date, overrides: d
         capacity = Decimal(capacities.get(u, DEFAULT_CAPACITY))
         engineers.append(EngineerLoad(
             user_id=u, weekly_capacity=capacity,
-            weeks=[_week(u, projects, monday, capacity, today, overrides) for monday in week_starts],
+            weeks=[_week(u, projects, monday, capacity, today, overrides, holidays) for monday in week_starts],
             overdue_items=sum(p.pending.get(u, 0) for p in projects if p.end is not None and p.end < today),
         ))
 
