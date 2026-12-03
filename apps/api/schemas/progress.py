@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class WeightEntry(BaseModel):
     id: str
-    weight: Decimal = Field(ge=0, le=100)
+    weight: Decimal = Field(ge=0, le=100, max_digits=5, decimal_places=2)
 
 
 class WeightsUpdate(BaseModel):
@@ -32,7 +32,7 @@ class ProjectItemCreate(BaseModel):
 class ItemPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     responsible_id: str | None = None
-    estimated_hours: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.9"))
+    estimated_hours: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.9"), max_digits=5, decimal_places=1)
     target_date: date | None = None
     active: bool | None = None
     percent: int | None = Field(default=None, ge=0, le=100)
@@ -95,7 +95,7 @@ class PercentOut(BaseModel):
 
 
 class CapacityUpdate(BaseModel):
-    weekly_hours: Decimal = Field(ge=1, le=80)
+    weekly_hours: Decimal = Field(ge=1, le=80, max_digits=4, decimal_places=1)
 
 
 class CapacityOut(BaseModel):

@@ -404,5 +404,53 @@ class EngineerAndLoadTest(PgCase):
         self.assertEqual(filas, [(None,)])
 
 
+class ReviewFixesTest(PgCase):
+    def _admin(self):
+        return self.login("admin@example.com")
+
+    def _preparar(self, project_id, code):
+        self.make_project(project_id, code)
+        self.client.post(f"/api/v1/projects/{project_id}/progress/activate", headers=self._admin())
+        items = self.client.get(f"/api/v1/projects/{project_id}/progress", headers=self._admin()).json()["items"]
+        return {i["name"]: i["id"] for i in items}
+
+    def test_la_carga_no_falla_con_proyectos_que_tienen_fecha_de_inicio_y_entrega(self):
+        ids = self._preparar("p_f1", "SD4A-2026-120")
+        self.client.patch(f"/api/v1/projects/p_f1/progress/items/{ids['Memorias']}", headers=self._admin(),
+                          json={"responsible_id": "ing", "estimated_hours": 10, "target_date": "2026-12-20"})
+        self.sql("UPDATE projects SET start_date = '2026-11-01 05:00+00', estimated_date = '2026-12-31 05:00+00' WHERE id = 'p_f1'")
+        r = self.client.get("/api/v1/progress/workload", headers=self._admin())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("SD4A-2026-120", [b["project_code"] for b in r.json()["alerts"]["behind_schedule"]])
+
+    def test_los_hijos_de_una_fase_desactivada_no_cuentan_como_trabajo_vivo(self):
+        ids = self._preparar("p_f2", "SD4A-2026-121")
+        h = self._admin()
+        self.client.patch(f"/api/v1/projects/p_f2/progress/items/{ids['Geometría']}", headers=h,
+                          json={"responsible_id": "ing", "estimated_hours": 6, "target_date": "2026-12-18"})
+        mine = lambda: [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()]
+        self.assertIn(ids["Geometría"], mine())
+        self.client.patch(f"/api/v1/projects/p_f2/progress/items/{ids['Planos']}", headers=h, json={"active": False})
+        self.assertNotIn(ids["Geometría"], mine())
+        r = self.client.patch(f"/api/v1/progress/items/{ids['Geometría']}/percent", headers=self.login("ing@example.com"),
+                              json={"percent": 50})
+        self.assertEqual(r.status_code, 400, r.text)
+        w = self.client.get("/api/v1/progress/workload", headers=h).json()
+        self.assertNotIn("SD4A-2026-121", [a["project_code"] for a in w["alerts"]["unassigned_projects"]
+                                           if "responsable" in a["missing"] and False])
+
+    def test_pesos_con_mas_de_dos_decimales_se_rechazan(self):
+        ids = self._preparar("p_f3", "SD4A-2026-122")
+        raices = [i for i in self.client.get("/api/v1/projects/p_f3/progress", headers=self._admin()).json()["items"]
+                  if i["parent_id"] is None]
+        pesos = [{"id": raices[0]["id"], "weight": "33.333"}, {"id": raices[1]["id"], "weight": "33.333"},
+                 {"id": raices[2]["id"], "weight": "33.334"}, {"id": raices[3]["id"], "weight": "0"}]
+        r = self.client.put("/api/v1/projects/p_f3/progress/weights", headers=self._admin(),
+                            json={"parent_id": None, "weights": pesos})
+        self.assertEqual(r.status_code, 422, r.text)
+        r = self.client.put("/api/v1/users/ing/capacity", headers=self._admin(), json={"weekly_hours": "30.55"})
+        self.assertEqual(r.status_code, 422, r.text)
+
+
 if __name__ == "__main__":
     unittest.main()

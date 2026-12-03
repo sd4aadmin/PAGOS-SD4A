@@ -113,7 +113,7 @@ export function ProgressTree({
           <label className="text-xs text-muted-foreground">
             <span className="block">Peso %</span>
             <input
-              type="number" min={0} max={100} step="any" inputMode="decimal" aria-label={`Peso de ${item.name}`}
+              type="number" min={0} max={100} step="0.01" inputMode="decimal" aria-label={`Peso de ${item.name}`}
               value={weightOf(item)} disabled={!editable("weight") || !item.active}
               onChange={(e) => setDrafts((d) => ({ ...d, [item.id]: e.target.value }))}
               className="w-20 px-2 py-1.5 border border-border rounded-lg text-sm bg-background text-foreground tabular-nums disabled:opacity-60"

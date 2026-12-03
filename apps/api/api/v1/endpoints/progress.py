@@ -293,6 +293,17 @@ def _bogota_today() -> date:
     return datetime.now(ZoneInfo("America/Bogota")).date()
 
 
+def _to_local_date(value) -> date | None:
+    """`start_date` / `estimated_date` son datetime con zona; el cálculo de carga trabaja con fechas de Bogotá."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(ZoneInfo("America/Bogota"))
+        return value.date()
+    return value
+
+
 async def _live_leaf_rows(db: AsyncSession):
     """Ítems hoja activos de proyectos vivos con checklist: [(item, project, path)]."""
     rows = (await db.execute(
@@ -312,8 +323,10 @@ async def _live_leaf_rows(db: AsyncSession):
             continue
         nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
         names = {i.id: i.name for i in items}
+        active_ids = {i.id for i in items if i.active}
         for i in items:
-            if i.active and is_leaf(i.id, nodes):
+            # un ítem cuenta solo si él y su fase están activos (compute() ignora los hijos de una fase inactiva)
+            if i.active and (i.parent_id is None or i.parent_id in active_ids) and is_leaf(i.id, nodes):
                 path = names[i.parent_id] + " › " + i.name if i.parent_id else i.name
                 out.append((i, project, path))
     return out
@@ -350,7 +363,8 @@ async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession =
     if user.role == Role.ENGINEER and item.responsible_id != user.id:
         raise HTTPException(status_code=403, detail="Este ítem no está asignado a ti")
     nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
-    if not item.active or not is_leaf(item.id, nodes):
+    parent = next((i for i in items if i.id == item.parent_id), None)
+    if not item.active or (parent is not None and not parent.active) or not is_leaf(item.id, nodes):
         raise HTTPException(status_code=400, detail="Solo se actualiza el avance de ítems activos sin subfases")
     if item.percent != body.percent:
         await log_change(db, project_id=found, item_id=item.id, user_id=user.id, field="percent",
@@ -381,7 +395,7 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
         work.append(WorkItem(
             item_id=i.id, responsible_id=responsible, estimated_hours=i.estimated_hours, percent=i.percent,
             target_date=i.target_date, project_code=p.code, project_status=canonical_status(p.status),
-            project_start=p.start_date, project_end=p.estimated_date,
+            project_start=_to_local_date(p.start_date), project_end=_to_local_date(p.estimated_date),
             progress=display_progress(p.progress_checklist, p.status),
         ))
     result = compute_workload(work, caps, today, weeks)
