@@ -115,6 +115,38 @@ protected by a shared secret (`X-Cron-Secret` header, compared with `hmac.compar
 The actual scheduling lives outside this repo's runtime, in a GitHub Actions daily cron
 (`.github/workflows/automation.yml`) that calls both endpoints with the secret from repo secrets.
 
+### Weighted progress checklist (`core/progress_calc.py`, `core/progress_service.py`, `core/workload.py`, `endpoints/progress.py`)
+
+Spec: `docs/superpowers/specs/2026-12-02-avance-ponderado-design.md`. A base **template**
+(`progress_template_items`: Modelo de análisis 25 / Planos 50 [Geometría 30, Despieces 40,
+Conectores 30] / Memorias 20 / Cantidades 5) is copied into each project's own checklist
+(`project_progress_items`) on `POST /projects/{id}/progress/activate` and automatically on project
+creation. Only **leaf** items (no active children) store a `percent`; a phase's % is derived.
+`projects.progress_checklist` caches the weighted total (NULL = no checklist → the old fixed
+progress by state, `progress_for`). What clients see is always `display_progress(...)`: Terminado /
+Entregado force 100.
+
+- All admin endpoints are ADMIN-only; engineers use `GET /progress/mine` and
+  `PATCH /progress/items/{id}/percent` (own items only). Clients get **only** the integer
+  `progress` in `ProjectOut` — never items, weights, hours or responsibles.
+- Every item change writes `project_progress_history` (insert-only) and calls `recalc_project`
+  (locks the project row). It must **not** write `activity_logs` (clients can read project
+  activity; `GET /activity/project/{id}` also filters `PROGRESS_%` for clients as a second guard).
+- `PUT .../weights` must cover exactly the active siblings and sum to 100 (400 otherwise). Adding or
+  deactivating an item is allowed with weights not summing to 100 (new item weight 0); the level is
+  then flagged in `weights_ok` and normalized until fixed.
+- Workload (`GET /progress/workload`, admin): pending hours = hours × (100 − %) / 100, spread evenly
+  over business days (Mon–Fri) from today (`America/Bogota`) to the item's target date, summed per
+  week (Mon–Sun); overdue/dateless hours land in the current week. Semaphore per week: green < 80 %
+  of capacity, amber 80–100 %, red > 100 % (capacity default 40 h, `engineer_capacity`,
+  `PUT /users/{id}/capacity`). A deactivated responsible counts as "sin responsable". Alerts only
+  look at En curso projects.
+- The web proxy (`api/proxy/[...path]/route.ts`) must export every HTTP verb the API uses
+  (`PUT` is needed by the weights/capacity endpoints).
+- Tests: pure units run with plain `unittest`; the integration tests (`tests/test_progress_integration.py`)
+  need `PORTAL_TEST_DATABASE_URL` pointing at a Postgres DB whose name ends in `_test` (they drop and
+  recreate the schema — never point it at a real database) and run in their own process.
+
 ### Frontend structure (`apps/web/src/app`)
 
 Route groups: `(auth)` (login, public), `(dashboard)` (everything behind auth — admin, engineer,
