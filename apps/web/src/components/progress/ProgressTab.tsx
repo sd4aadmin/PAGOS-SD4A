@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, ListChecks, Loader2 } from "lucide-react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
@@ -13,6 +13,27 @@ const FIELD_LABELS: Record<string, string> = {
   percent: "% de avance", weight: "peso", responsible_id: "responsable", estimated_hours: "horas estimadas",
   target_date: "fecha meta", active: "activo", name: "nombre", created: "creado",
 };
+
+/** Aplica un % en pantalla (con las fases y el total) sin esperar al servidor. */
+function withPercent(data: Checklist, itemId: string, percent: number): Checklist {
+  const items = data.items.map((i) => (i.id === itemId ? { ...i, percent } : i));
+  const derived: Record<string, number> = {};
+  function level(parentId: string | null): number | null {
+    const siblings = items.filter((i) => i.active && i.parent_id === parentId);
+    if (siblings.length === 0) return null;
+    let sum = 0;
+    let acc = 0;
+    for (const s of siblings) {
+      const pct = level(s.id) ?? Number(s.percent ?? 0);
+      derived[s.id] = pct;
+      sum += Number(s.weight);
+      acc += Number(s.weight) * pct;
+    }
+    return sum ? acc / sum : 0;
+  }
+  const total = level(null);
+  return { ...data, total, items: items.map((i) => (i.id in derived ? { ...i, percent: derived[i.id] } : i)) };
+}
 
 /** Pestaña "Avance" del proyecto (solo administrador): árbol del checklist, total e historial. */
 export function ProgressTab({
@@ -31,11 +52,18 @@ export function ProgressTab({
   const [assignMsg, setAssignMsg] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
 
+  // marcas en vuelo: mientras haya alguna, una respuesta vieja no debe pisar lo que ya se ve marcado
+  const pending = useRef(0);
+  const version = useRef(0);
+
   const load = useCallback(async () => {
+    const started = version.current;
     try {
       const res = await proxyFetch(`/projects/${projectId}/progress`);
       if (!res.ok) { setError(await apiErrorMessage(res, "No se pudo cargar el avance.")); return; }
-      setData(await res.json());
+      const fresh: Checklist = await res.json();
+      if (pending.current > 0 || version.current !== started) return;
+      setData(fresh);
       setError(null);
     } catch {
       setError(NETWORK_ERROR_MESSAGE);
@@ -89,18 +117,26 @@ export function ProgressTab({
     }
   }
 
-  async function writeOwnPercent(itemId: string, p: ItemPatch): Promise<string | null> {
+  // El chulito se ve al instante; se guarda por detrás y, si falla, se vuelve a lo que diga el servidor
+  async function tick(itemId: string, percent: number): Promise<string | null> {
+    pending.current += 1;
+    version.current += 1;
+    setData((d) => (d ? withPercent(d, itemId, percent) : d));
+    let problem: string | null = null;
     try {
       const res = await proxyFetch(`/progress/items/${itemId}/percent`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent: p.percent }),
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ percent }),
       });
-      if (!res.ok) return await apiErrorMessage(res, "No se pudo guardar el avance.");
-      await load();
-      onChanged();
-      return null;
+      if (!res.ok) problem = await apiErrorMessage(res, "No se pudo guardar el avance.");
     } catch {
-      return NETWORK_ERROR_MESSAGE;
+      problem = NETWORK_ERROR_MESSAGE;
     }
+    pending.current -= 1;
+    if (pending.current === 0) {
+      load();
+      onChanged(); // el estado del proyecto puede haber cambiado
+    }
+    return problem;
   }
 
   // Sin acceso a la lista de cuentas, los nombres de responsables salen del propio checklist
@@ -178,7 +214,8 @@ export function ProgressTab({
             readOnlyFields={readOnly ? ["weight", "responsible_id"] : []}
             hiddenFields={["estimated_hours"]}
             canEditPercent={readOnly ? (i) => !i.responsible_id || i.responsible_id === userId : undefined}
-            onChange={(id: string, p: ItemPatch) => readOnly ? writeOwnPercent(id, p) : write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
+            onChange={(id: string, p: ItemPatch) =>
+              p.percent !== undefined ? tick(id, p.percent) : write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
             onSaveWeights={(parentId, weights) => write("/weights", "PUT", { parent_id: parentId, weights }, "No se pudieron guardar los pesos.")}
             onAdd={readOnly ? undefined : (parentId, name) => write("/items", "POST", { name, parent_id: parentId }, "No se pudo agregar el ítem.")}
           />

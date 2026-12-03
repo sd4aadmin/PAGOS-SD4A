@@ -1,11 +1,11 @@
 """
 Estados automáticos de un proyecto.
 
-Son 4 estados. Solo uno lo marca una persona (Terminado); el resto salen de los pagos:
+Son 4 estados. Salen de los pagos y del checklist de avance (Terminado también se puede marcar a mano):
 
   PENDING_ADVANCE  "Anticipo"   al crear el proyecto
-  IN_PROGRESS      "En curso"   automático cuando los pagos confirmados cubren el anticipo
-  FINISHED         "Terminado"  lo marca el administrador (queda el saldo por pagar)
+  IN_PROGRESS      "En curso"   automático cuando los pagos cubren el anticipo o se marca la primera etapa
+  FINISHED         "Terminado"  automático al completar el checklist, o a mano (queda el saldo por pagar)
   DELIVERED        "Entregado"  automático cuando el proyecto está Terminado y pagado por completo
 
 Si el cliente paga todo antes de que se termine el trabajo, el proyecto sigue "En curso"
@@ -68,6 +68,26 @@ def recompute_status(project, paid_total) -> bool:
     else:
         project.delivered_at = None
     return status != before
+
+
+def status_from_checklist(status, previous_total, new_total, ticked: bool) -> str:
+    """Estado que corresponde tras marcar o desmarcar una etapa (después se aplica `recompute_status`).
+
+    - El checklist se completa → Terminado.
+    - Deja de estar completo (se desmarcó algo) → vuelve a En curso.
+    - Se marca algo en un proyecto en Anticipo → En curso.
+    Un Terminado puesto a mano con el checklist incompleto no se reabre.
+    """
+    current = canonical_status(status)
+    complete = new_total is not None and Decimal(str(new_total)) >= 100
+    was_complete = previous_total is not None and Decimal(str(previous_total)) >= 100
+    if complete:
+        return "FINISHED" if current in ("PENDING_ADVANCE", "IN_PROGRESS") else current
+    if was_complete and current in ("FINISHED", "DELIVERED"):
+        return "IN_PROGRESS"
+    if ticked and current == "PENDING_ADVANCE":
+        return "IN_PROGRESS"
+    return current
 
 
 async def confirmed_paid_total(db: AsyncSession, project_id: str) -> Decimal:

@@ -910,5 +910,70 @@ class AutoHoursTest(PgCase):
         self.assertEqual(self.sql("SELECT count(*) FROM workload_overrides WHERE project_id = 'p_h2'")[0][0], 0)
 
 
+class ChecklistMovesStatusTest(PgCase):
+    """Marcar etapas mueve el estado: la primera pasa a En curso; completar el checklist, a Terminado."""
+
+    def _preparar(self, pid, code, status="PENDING_ADVANCE"):
+        from unittest import mock
+        h = self.login("admin@example.com")
+        self.make_project(pid, code, status=status)
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = :p", p=pid)
+        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
+        items = self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"]
+        return [i["id"] for i in items if i["is_leaf"]]
+
+    def _marcar(self, item, percent=100, correo="ing@example.com"):
+        from unittest import mock
+        with mock.patch("core.email.fire") as fire:
+            r = self.client.patch(f"/api/v1/progress/items/{item}/percent", headers=self.login(correo), json={"percent": percent})
+        self.assertEqual(r.status_code, 200, r.text)
+        return fire
+
+    def _estado(self, pid):
+        return self.sql("SELECT status FROM projects WHERE id = :p", p=pid)[0][0]
+
+    def test_la_primera_etapa_marcada_pasa_el_proyecto_a_en_curso(self):
+        hojas = self._preparar("p_c1x", "SD4A-2026-190")
+        self.assertEqual(self._estado("p_c1x"), "PENDING_ADVANCE")
+        self._marcar(hojas[0])
+        self.assertEqual(self._estado("p_c1x"), "IN_PROGRESS")
+        self._marcar(hojas[0], 0)
+        self.assertEqual(self._estado("p_c1x"), "IN_PROGRESS")  # el trabajo ya empezó
+
+    def test_completar_el_checklist_pasa_a_terminado_y_avisa_al_cliente_una_vez(self):
+        hojas = self._preparar("p_c2x", "SD4A-2026-191")
+        avisos = [self._marcar(i).call_count for i in hojas]
+        self.assertEqual(self._estado("p_c2x"), "FINISHED")
+        self.assertEqual(avisos, [0, 0, 0, 0, 0, 1])
+        self.assertEqual(self.sql("SELECT count(*) FROM activity_logs WHERE project_id = 'p_c2x' AND action LIKE 'PROGRESS%'")[0][0], 0)
+
+    def test_desmarcar_una_etapa_reabre_el_proyecto(self):
+        hojas = self._preparar("p_c3x", "SD4A-2026-192")
+        for i in hojas:
+            self._marcar(i)
+        self._marcar(hojas[-1], 0)
+        self.assertEqual(self._estado("p_c3x"), "IN_PROGRESS")
+
+    def test_completo_y_pagado_pasa_directo_a_entregado(self):
+        hojas = self._preparar("p_c4x", "SD4A-2026-193", status="IN_PROGRESS")
+        self.sql("INSERT INTO payments (id, project_id, user_id, amount, type, status, created_at, updated_at) "
+                 "VALUES ('pay_c4', 'p_c4x', 'cli', 1000000, 'FINAL', 'CONFIRMED', now(), now())")
+        for i in hojas:
+            self._marcar(i, correo="admin@example.com")
+        self.assertEqual(self._estado("p_c4x"), "DELIVERED")
+
+    def test_un_terminado_a_mano_no_se_reabre_por_marcar_otra_etapa(self):
+        hojas = self._preparar("p_c5x", "SD4A-2026-194", status="IN_PROGRESS")
+        self.sql("UPDATE projects SET status = 'FINISHED' WHERE id = 'p_c5x'")
+        self._marcar(hojas[0], correo="admin@example.com")
+        self.assertEqual(self._estado("p_c5x"), "FINISHED")
+
+    def test_la_casilla_del_administrador_en_la_pestana_tambien_mueve_el_estado(self):
+        hojas = self._preparar("p_c6x", "SD4A-2026-195")
+        r = self.client.patch(f"/api/v1/projects/p_c6x/progress/items/{hojas[0]}", headers=self.login("admin@example.com"), json={"percent": 100})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self._estado("p_c6x"), "IN_PROGRESS")
+
+
 if __name__ == "__main__":
     unittest.main()

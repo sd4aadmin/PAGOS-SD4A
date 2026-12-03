@@ -25,7 +25,10 @@ from schemas.progress import (
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change, project_engineer_id
-from core.project_status import canonical_status
+from core.project_status import canonical_status, status_from_checklist, refresh_project_status
+from core.audit import log_action
+from core.config import settings
+import core.email as mailer
 from core.permissions import ensure_admin_or_project_engineer
 from core.progress_calc import display_progress
 from core.workload import WorkProject, compute_workload, week_start, DEFAULT_CAPACITY
@@ -118,6 +121,35 @@ async def put_template_weights(body: WeightsUpdate, db: AsyncSession = Depends(g
     await db.commit()
     result = compute([Node(i.id, i.parent_id, Decimal(i.weight), 0, i.active) for i in items])
     return TemplateOut(items=[_template_out(i) for i in items], weights_ok=_weights_ok_out(result.weights_ok))
+
+
+# ─── ESTADO DEL PROYECTO SEGÚN EL CHECKLIST ───────────────────────────────────
+
+async def _recalc_and_sync_status(db: AsyncSession, project: Project, ticked: bool, user: User) -> str | None:
+    """Recalcula el avance y mueve el estado. Devuelve el estado anterior si el proyecto acaba de quedar terminado."""
+    previous_total = project.progress_checklist
+    before = canonical_status(project.status)
+    await recalc_project(db, project.id)
+    project.status = status_from_checklist(project.status, previous_total, project.progress_checklist, ticked)
+    await refresh_project_status(db, project)  # Terminado y pagado por completo → Entregado
+    after = canonical_status(project.status)
+    if after == before:
+        return None
+    # sin detalle del checklist: este registro sí lo puede ver el cliente
+    await log_action(db, "PROJECT_STATUS_CHANGED", f"Proyecto {project.code}: cambio de estado",
+                     user_id=user.id, project_id=project.id, metadata={"from": before, "to": after})
+    finished = ("FINISHED", "DELIVERED")
+    return before if after in finished and before not in finished else None
+
+
+async def _notify_finished(db: AsyncSession, project: Project, old_status: str) -> None:
+    client = (await db.execute(select(User).where(User.id == project.client_id))).scalar_one_or_none()
+    if client:
+        mailer.fire(mailer.send_status_changed(
+            to=client.email, client_name=client.name, project_name=project.name, project_code=project.code,
+            old_status=old_status, new_status=canonical_status(project.status),
+            app_url=settings.APP_URL, project_id=project.id,
+        ))
 
 
 # ─── CHECKLIST DE UN PROYECTO ─────────────────────────────────────────────────
@@ -233,7 +265,7 @@ async def add_progress_item(project_id: str, body: ProjectItemCreate, db: AsyncS
 @router.patch("/projects/{project_id}/progress/items/{item_id}", response_model=ItemOut)
 async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
                               db: AsyncSession = Depends(get_db), user: User = ADMIN):
-    await _project_locked(db, project_id)
+    project = await _project_locked(db, project_id)
     items = await _project_items(db, project_id)
     item = next((i for i in items if i.id == item_id), None)
     if item is None:
@@ -270,8 +302,14 @@ async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
     for field, old, new in changes:
         await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id, field=field,
                          old=None if old is None else _fmt(old), new=None if new is None else _fmt(new))
-    await recalc_project(db, project_id)
+    finished_from = None
+    if any(field == "percent" for field, _old, _new in changes):
+        finished_from = await _recalc_and_sync_status(db, project, item.percent > 0, user)
+    else:
+        await recalc_project(db, project_id)
     await db.commit()
+    if finished_from:
+        await _notify_finished(db, project, finished_from)
     out = await _checklist_out(db, project_id)
     return next(i for i in out.items if i.id == item_id)
 
@@ -403,13 +441,17 @@ async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession =
     parent = next((i for i in items if i.id == item.parent_id), None)
     if not item.active or (parent is not None and not parent.active) or not is_leaf(item.id, nodes):
         raise HTTPException(status_code=400, detail="Solo se actualiza el avance de ítems activos sin subfases")
+    finished_from = None
     if item.percent != body.percent:
         await log_change(db, project_id=found, item_id=item.id, user_id=user.id, field="percent",
                          old=item.percent, new=body.percent)
         item.percent = body.percent
-    total = await recalc_project(db, found)
+        finished_from = await _recalc_and_sync_status(db, project, body.percent > 0, user)
+    total = project.progress_checklist
     await db.commit()
-    return PercentOut(item_id=item.id, percent=item.percent, project_total=total)
+    if finished_from:
+        await _notify_finished(db, project, finished_from)
+    return PercentOut(item_id=item_id, percent=body.percent, project_total=total)
 
 
 # ─── CARGA DEL EQUIPO ─────────────────────────────────────────────────────────

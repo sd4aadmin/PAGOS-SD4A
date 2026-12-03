@@ -56,6 +56,11 @@ class PgCase(unittest.TestCase):
         from main import app
 
         cls.engine, cls.SessionLocal, cls.text = engine, SessionLocal, text
+        from unittest import mock
+        import core.email
+        silencio = mock.patch.object(core.email, "send_email", new=mock.AsyncMock())  # nunca enviar correo real
+        silencio.start()
+        cls.addClassCleanup(silencio.stop)
         cls._tokens = {}
         from core import rate_limit
         rate_limit._ip_attempts.clear()

@@ -444,11 +444,11 @@ function statusHint(p: Project, advanceAmount: number): string {
   const pending = Math.max(Number(p.total_value) - Number(p.amount_paid), 0);
   switch (p.status) {
     case "PENDING_ADVANCE":
-      return `Pasa a «En curso» cuando se confirme el anticipo (${COP.format(advanceAmount)}).`;
+      return `Pasa a «En curso» cuando se confirme el anticipo (${COP.format(advanceAmount)}) o se marque la primera etapa del avance.`;
     case "IN_PROGRESS":
       return p.fully_paid
         ? "El valor total ya está pagado. Al marcar el proyecto como terminado pasa directo a «Entregado»."
-        : "Se marca como terminado cuando el trabajo esté listo. Ahí queda el saldo por pagar.";
+        : "Pasa a «Terminado» al completar el checklist (o marcándolo a mano). Ahí queda el saldo por pagar.";
     case "FINISHED":
       return `Pasa a «Entregado» cuando se pague el saldo (${COP.format(pending)}). Mientras tanto las descargas están bloqueadas.`;
     case "DELIVERED":
