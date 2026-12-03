@@ -1,11 +1,12 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, FolderKanban, Users, CreditCard,
-  HardHat, Activity, UserCircle, ListChecks, Gauge, Wallet,
+  HardHat, Activity, UserCircle, ListChecks, Gauge, Wallet, MoreHorizontal,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -81,10 +82,51 @@ export function SidebarNav({ role }: { role: string }) {
       </aside>
 
       {/* ── Mobile bottom bar ── */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-sidebar-bg border-t border-white/10 flex items-center justify-around px-1 py-1 safe-bottom">
-        {[...mainItems, ...adminItems].slice(0, 5).map((item) => (
-          <MobileNavLink key={item.href} item={item} pathname={pathname} />
-        ))}
+      <MobileBar items={[...mainItems, ...adminItems]} pathname={pathname} />
+    </>
+  );
+}
+
+const isActive = (item: NavItem, pathname: string) =>
+  item.exact ? pathname === item.href : pathname === item.href || pathname.startsWith(item.href + "/");
+
+/** Barra inferior del celular: caben cinco; si hay más secciones, la quinta es «Más». */
+function MobileBar({ items, pathname }: { items: NavItem[]; pathname: string }) {
+  const [open, setOpen] = useState(false);
+  const fits = items.length <= 5;
+  const visible = fits ? items : items.slice(0, 4);
+  const rest = fits ? [] : items.slice(4);
+  const restActive = rest.some((item) => isActive(item, pathname));
+
+  useEffect(() => { setOpen(false); }, [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  return (
+    <>
+      {open && <div className="md:hidden fixed inset-0 z-40 bg-black/50" onClick={() => setOpen(false)} aria-hidden="true" />}
+      <nav aria-label="Secciones" className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-sidebar-bg border-t border-white/10 flex items-center justify-around px-1 py-1 safe-bottom">
+        {open && (
+          <ul id="more-sections" className="absolute bottom-full left-0 right-0 max-h-[60vh] overflow-y-auto bg-sidebar-bg border-t border-white/10 rounded-t-2xl p-3 grid grid-cols-3 gap-2">
+            {rest.map((item) => (
+              <li key={item.href} className="flex">
+                <MobileNavLink item={item} pathname={pathname} onSelect={() => setOpen(false)} wrap />
+              </li>
+            ))}
+          </ul>
+        )}
+        {visible.map((item) => <MobileNavLink key={item.href} item={item} pathname={pathname} onSelect={() => setOpen(false)} />)}
+        {rest.length > 0 && (
+          <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls="more-sections"
+            className={cn("flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl min-w-0 flex-1", open || restActive ? "text-white" : "text-sidebar-foreground")}>
+            <MoreHorizontal className={cn("w-5 h-5", (open || restActive) && "text-sd4a-cyan")} aria-hidden="true" />
+            <span className="text-[9px] font-medium leading-tight">Más</span>
+          </button>
+        )}
       </nav>
     </>
   );
@@ -126,21 +168,22 @@ function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
   );
 }
 
-function MobileNavLink({ item, pathname }: { item: NavItem; pathname: string }) {
+function MobileNavLink({ item, pathname, onSelect, wrap }: { item: NavItem; pathname: string; onSelect: () => void; wrap?: boolean }) {
   const Icon = item.icon;
-  const active = item.exact
-    ? pathname === item.href
-    : pathname === item.href || pathname.startsWith(item.href + "/");
+  const active = isActive(item, pathname);
   return (
     <Link
       href={item.href}
+      onClick={onSelect}
+      aria-current={active ? "page" : undefined}
       className={cn(
         "flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl transition-colors min-w-0 flex-1",
+        wrap && "py-3 bg-white/5 text-center",
         active ? "text-white" : "text-sidebar-foreground"
       )}
     >
       <Icon className={cn("w-5 h-5", active && "text-sd4a-cyan")} />
-      <span className="text-[9px] font-medium leading-tight truncate">{item.label}</span>
+      <span className={cn("font-medium leading-tight", wrap ? "text-[11px]" : "text-[9px] truncate max-w-full")}>{item.label}</span>
     </Link>
   );
 }
