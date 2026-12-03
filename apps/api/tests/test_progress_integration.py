@@ -711,5 +711,17 @@ class StageDatesTest(PgCase):
         self.assertNotIn("fecha", falta)
 
 
+    def test_editar_fechas_y_valor_del_proyecto_no_falla_y_queda_en_la_actividad(self):
+        self.make_project("p_s4", "SD4A-2026-153")
+        from unittest import mock
+        with mock.patch("core.email.fire"):
+            r = self.client.patch("/api/v1/projects/p_s4", headers=self.login("admin@example.com"),
+                                  json={"start_date": "2026-12-01T00:00:00.000Z", "estimated_date": "2026-12-31T00:00:00.000Z",
+                                        "total_value": 2500000})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(r.json()["estimated_date"].startswith("2026-12-31"))
+        self.assertEqual(self.sql("SELECT count(*) FROM activity_logs WHERE project_id = 'p_s4' AND action = 'PROJECT_UPDATED'")[0][0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

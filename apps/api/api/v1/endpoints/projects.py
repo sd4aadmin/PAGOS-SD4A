@@ -3,6 +3,7 @@ from typing import Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -265,7 +266,8 @@ async def update_project(
 
     project.updated_at = datetime.now(timezone.utc)
     await log_action(db, "PROJECT_UPDATED", f"Proyecto {project.code} actualizado",
-                     user_id=current_user.id, project_id=project.id, metadata=changes)
+                     user_id=current_user.id, project_id=project.id,
+                     metadata=jsonable_encoder(changes))  # fechas y valores no son JSON tal cual
     await db.commit()
     await db.refresh(project)
 

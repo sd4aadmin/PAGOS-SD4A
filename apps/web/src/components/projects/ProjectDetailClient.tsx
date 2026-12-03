@@ -36,6 +36,7 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
   const [editDates, setEditDates] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [estimatedDate, setEstimatedDate] = useState("");
+  const [datesError, setDatesError] = useState<string | null>(null);
   const [tab, setTab] = useState<"resumen" | "avance">("resumen");
 
   const isAdmin = role === "ADMIN";
@@ -70,14 +71,26 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
 
   async function saveDates() {
     setSaving(true);
-    await fetch(`/api/proxy/projects/${projectId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        start_date: startDate ? new Date(startDate).toISOString() : null,
-        estimated_date: estimatedDate ? new Date(estimatedDate).toISOString() : null,
-      }),
-    });
+    setDatesError(null);
+    try {
+      const res = await fetch(`/api/proxy/projects/${projectId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          start_date: startDate ? new Date(startDate).toISOString() : null,
+          estimated_date: estimatedDate ? new Date(estimatedDate).toISOString() : null,
+        }),
+      });
+      if (!res.ok) {
+        setDatesError(await apiErrorMessage(res, "No se pudieron guardar las fechas."));
+        setSaving(false);
+        return;
+      }
+    } catch {
+      setDatesError(NETWORK_ERROR_MESSAGE);
+      setSaving(false);
+      return;
+    }
     setEditDates(false);
     await load();
     setSaving(false);
@@ -274,6 +287,8 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
             )
           )}
         </div>
+
+        {datesError && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{datesError}</p>}
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {editDates ? (

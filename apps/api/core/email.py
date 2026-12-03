@@ -250,7 +250,7 @@ async def send_project_updated(
 ) -> None:
     field_labels = {
         "progress": "Progreso", "status": "Estado", "name": "Nombre",
-        "description": "Descripción", "estimated_date": "Fecha estimada",
+        "description": "Descripción", "start_date": "Fecha de inicio", "estimated_date": "Fecha estimada",
         "total_value": "Valor total", "advance_percent": "% Anticipo",
         "engineer_profile_name": "Ingeniero asignado",
     }
@@ -273,6 +273,8 @@ async def send_project_updated(
             val = f"{val}%"
         elif key == "total_value":
             val = f"${float(val):,.0f} COP"
+        elif key in ("start_date", "estimated_date") and hasattr(val, "strftime"):
+            val = val.strftime("%d/%m/%Y")
         rows += _info_row(label, str(val))
     body = (
         _h1(f"Actualización en tu proyecto: {project_code}")
