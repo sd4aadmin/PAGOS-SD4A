@@ -57,7 +57,7 @@ export function WorkloadBoard() {
           <Users className="w-6 h-6" style={{ color: "#0A7881" }} aria-hidden="true" /> Carga del equipo
         </h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Horas pendientes de cada ingeniero, repartidas por semana hasta la fecha meta de sus ítems.
+          Horas pendientes de cada ingeniero, repartidas por semana hasta la fecha de entrega de cada proyecto.
         </p>
       </div>
 
@@ -94,13 +94,13 @@ export function WorkloadBoard() {
 function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
   const none = alerts.unassigned_projects.length === 0 && alerts.overdue_count === 0 && alerts.behind_schedule.length === 0;
   if (none) {
-    return <p className="text-sm text-emerald-700 dark:text-emerald-300">Sin alertas: todo lo que está en curso tiene responsable, horas y fecha, y va al ritmo esperado.</p>;
+    return <p className="text-sm text-emerald-700 dark:text-emerald-300">Sin alertas: todo lo que está en curso tiene responsable, horas y entrega, y va al ritmo esperado.</p>;
   }
   return (
     <div className="grid gap-3 md:grid-cols-3">
       <section aria-label="Ítems sin completar" className="bg-card border border-border rounded-2xl p-4">
         <h2 className="text-sm font-bold text-foreground flex items-center gap-1.5">
-          <AlertTriangle className="w-4 h-4 text-amber-500" aria-hidden="true" /> Sin responsable, horas o fecha
+          <AlertTriangle className="w-4 h-4 text-amber-500" aria-hidden="true" /> Sin responsable, horas o entrega
         </h2>
         {alerts.unassigned_projects.length === 0 ? (
           <p className="text-xs text-muted-foreground mt-2">Ninguno.</p>
@@ -109,7 +109,7 @@ function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
             {alerts.unassigned_projects.map((p) => (
               <li key={p.project_code}>
                 <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted mr-1.5">{p.project_code}</span>
-                <span className="text-muted-foreground">falta: {p.missing.join(", ")}</span>
+                <span className="text-muted-foreground">falta: {p.missing.map((m) => (m === "fecha" ? "fecha de entrega del proyecto" : m)).join(", ")}</span>
               </li>
             ))}
           </ul>
@@ -121,7 +121,7 @@ function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
           <Clock className="w-4 h-4 text-red-500" aria-hidden="true" /> Ítems vencidos
         </h2>
         <p className="mt-2 text-2xl font-black text-foreground tabular-nums">{alerts.overdue_count}</p>
-        <p className="text-xs text-muted-foreground">Su fecha meta ya pasó y no están al 100 %.</p>
+        <p className="text-xs text-muted-foreground">La entrega del proyecto ya pasó y no están hechos.</p>
       </section>
 
       <section aria-label="Avance atrasado" className="bg-card border border-border rounded-2xl p-4">

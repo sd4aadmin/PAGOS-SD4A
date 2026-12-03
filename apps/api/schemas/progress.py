@@ -33,7 +33,6 @@ class ItemPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     responsible_id: str | None = None
     estimated_hours: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.9"), max_digits=5, decimal_places=1)
-    target_date: date | None = None
     active: bool | None = None
     percent: int | None = Field(default=None, ge=0, le=100)
 
@@ -62,7 +61,6 @@ class ItemOut(BaseModel):
     responsible_id: str | None
     responsible_name: str | None = None
     estimated_hours: Decimal | None
-    target_date: date | None
     percent: Decimal          # derivado en las fases con subfases activas
     is_leaf: bool
 
@@ -112,7 +110,8 @@ class MineItemOut(BaseModel):
     percent: int
     estimated_hours: Decimal | None
     pending_hours: Decimal
-    target_date: date | None
+    project_start: date | None       # etapa del proyecto
+    project_end: date | None
     overdue: bool
 
 

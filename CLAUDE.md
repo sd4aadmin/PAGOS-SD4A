@@ -138,9 +138,11 @@ Entregado force 100.
 - `PUT .../weights` must cover exactly the active siblings and sum to 100 (400 otherwise). Adding or
   deactivating an item is allowed with weights not summing to 100 (new item weight 0); the level is
   then flagged in `weights_ok` and normalized until fixed.
+- Checklist items have **no dates of their own** (the legacy `target_date` column is unused): the schedule
+  is the project's `start_date` → `estimated_date`. Leaves are ticked done/not done in the UI (percent 100/0).
 - Workload (`GET /progress/workload`, admin): pending hours = hours × (100 − %) / 100, spread evenly
-  over business days (Mon–Fri) from today (`America/Bogota`) to the item's target date, summed per
-  week (Mon–Sun); overdue/dateless hours land in the current week. Semaphore per week: green < 80 %
+  over business days (Mon–Fri) from today (`America/Bogota`), or the project start if later, to the project's
+  delivery date, summed per week (Mon–Sun); overdue/dateless hours land in the current week. Semaphore per week: green < 80 %
   of capacity, amber 80–100 %, red > 100 % (capacity default 40 h, `engineer_capacity`,
   `PUT /users/{id}/capacity`). A deactivated responsible counts as "sin responsable". Alerts only
   look at En curso projects.

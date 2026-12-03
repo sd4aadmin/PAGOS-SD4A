@@ -54,7 +54,6 @@ export interface ChecklistItem {
   responsible_id?: string | null;
   responsible_name?: string | null;
   estimated_hours?: string | number | null;
-  target_date?: string | null;
   percent?: string | number;      // derivado en fases con subfases
   is_leaf?: boolean;
 }

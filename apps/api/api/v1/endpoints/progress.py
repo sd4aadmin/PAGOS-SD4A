@@ -4,7 +4,7 @@ Los cambios del checklist se auditan en `project_progress_history`, nunca en `ac
 (el cliente puede leer la actividad de su proyecto). Cada cambio recalcula `projects.progress_checklist`.
 """
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -149,7 +149,7 @@ async def _checklist_out(db: AsyncSession, project_id: str) -> ChecklistOut:
         ItemOut(
             id=i.id, parent_id=i.parent_id, name=i.name, weight=i.weight, sort_order=i.sort_order, active=i.active,
             responsible_id=i.responsible_id, responsible_name=names.get(i.responsible_id),
-            estimated_hours=i.estimated_hours, target_date=i.target_date,
+            estimated_hours=i.estimated_hours,
             percent=result.percents.get(i.id, Decimal(i.percent)), is_leaf=is_leaf(i.id, nodes),
         )
         for i in items
@@ -261,8 +261,6 @@ async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
         apply("responsible_id", "responsible_id", body.responsible_id)
     if "estimated_hours" in sent:
         apply("estimated_hours", "estimated_hours", body.estimated_hours)
-    if "target_date" in sent:
-        apply("target_date", "target_date", body.target_date)
     if body.active is not None:
         apply("active", "active", body.active)
     if "percent" in sent and body.percent is not None:
@@ -320,13 +318,13 @@ def _bogota_today() -> date:
     return datetime.now(ZoneInfo("America/Bogota")).date()
 
 
-def _to_local_date(value) -> date | None:
-    """`start_date` / `estimated_date` son datetime con zona; el cálculo de carga trabaja con fechas de Bogotá."""
+def _calendar_date(value) -> date | None:
+    """Las fechas del proyecto se guardan como medianoche UTC del día elegido: el día calendario es el de UTC."""
     if value is None:
         return None
     if isinstance(value, datetime):
         if value.tzinfo is not None:
-            value = value.astimezone(ZoneInfo("America/Bogota"))
+            value = value.astimezone(timezone.utc)
         return value.date()
     return value
 
@@ -368,14 +366,17 @@ def _pending(item: ProjectProgressItem) -> Decimal:
 @router.get("/progress/mine", response_model=list[MineItemOut])
 async def my_items(db: AsyncSession = Depends(get_db), user: User = Depends(require_roles(Role.ENGINEER))):
     today = _bogota_today()
-    return [
-        MineItemOut(
+    out = []
+    for i, p, path in await _live_leaf_rows(db):
+        if i.responsible_id != user.id:
+            continue
+        start, end = _calendar_date(p.start_date), _calendar_date(p.estimated_date)
+        out.append(MineItemOut(
             item_id=i.id, project_id=p.id, project_code=p.code, project_name=p.name, path=path, percent=i.percent,
-            estimated_hours=i.estimated_hours, pending_hours=_pending(i), target_date=i.target_date,
-            overdue=bool(i.target_date and i.target_date < today and i.percent < 100),
-        )
-        for i, p, path in await _live_leaf_rows(db) if i.responsible_id == user.id
-    ]
+            estimated_hours=i.estimated_hours, pending_hours=_pending(i), project_start=start, project_end=end,
+            overdue=bool(end and end < today and i.percent < 100),
+        ))
+    return out
 
 
 @router.patch("/progress/items/{item_id}/percent", response_model=PercentOut)
@@ -421,8 +422,8 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
         responsible = i.responsible_id if i.responsible_id in active_ids else None
         work.append(WorkItem(
             item_id=i.id, responsible_id=responsible, estimated_hours=i.estimated_hours, percent=i.percent,
-            target_date=i.target_date, project_code=p.code, project_status=canonical_status(p.status),
-            project_start=_to_local_date(p.start_date), project_end=_to_local_date(p.estimated_date),
+            project_code=p.code, project_status=canonical_status(p.status),
+            project_start=_calendar_date(p.start_date), project_end=_calendar_date(p.estimated_date),
             progress=display_progress(p.progress_checklist, p.status),
         ))
     result = compute_workload(work, caps, today, weeks)

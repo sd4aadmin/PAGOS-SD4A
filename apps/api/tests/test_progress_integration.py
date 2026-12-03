@@ -672,5 +672,44 @@ class EngineerOnProjectTest(PgCase):
         self.assertEqual([r.status_code for r in intentos], [403] * 6)
 
 
+class StageDatesTest(PgCase):
+    """Las fechas son de la etapa del proyecto; los ítems del checklist no llevan fecha propia."""
+
+    def _preparar(self, pid, code, inicio, entrega):
+        self.make_project(pid, code)
+        self.sql(f"UPDATE projects SET start_date = {inicio}, estimated_date = {entrega} WHERE id = :p", p=pid)
+        h = self.login("admin@example.com")
+        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
+        items = self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"]
+        ids = {i["name"]: i["id"] for i in items}
+        self.client.patch(f"/api/v1/projects/{pid}/progress/items/{ids['Memorias']}", headers=h,
+                          json={"responsible_id": "ing", "estimated_hours": 10})
+        return ids, items
+
+    def test_los_items_no_exponen_fecha_propia(self):
+        _, items = self._preparar("p_s1", "SD4A-2026-150", "NULL", "NULL")
+        self.assertNotIn("target_date", items[0])
+
+    def test_mis_items_muestra_la_etapa_del_proyecto_y_vence_con_su_entrega(self):
+        ids, _ = self._preparar("p_s2", "SD4A-2026-151", "'2020-01-02 00:00+00'", "'2020-01-31 00:00+00'")
+        mios = {x["item_id"]: x for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()}
+        it = mios[ids["Memorias"]]
+        self.assertEqual((it["project_start"], it["project_end"]), ("2020-01-02", "2020-01-31"))
+        self.assertTrue(it["overdue"])
+        self.client.patch(f"/api/v1/progress/items/{ids['Memorias']}/percent", headers=self.login("ing@example.com"), json={"percent": 100})
+        mios = {x["item_id"]: x for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()}
+        self.assertFalse(mios[ids["Memorias"]]["overdue"])
+
+    def test_la_alerta_de_fecha_sale_cuando_el_proyecto_no_tiene_entrega(self):
+        self._preparar("p_s3", "SD4A-2026-152", "NULL", "NULL")
+        w = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com")).json()
+        falta = next(a["missing"] for a in w["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-152")
+        self.assertIn("fecha", falta)
+        self.sql("UPDATE projects SET estimated_date = '2030-01-31 00:00+00' WHERE id = 'p_s3'")
+        w = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com")).json()
+        falta = next(a["missing"] for a in w["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-152")
+        self.assertNotIn("fecha", falta)
+
+
 if __name__ == "__main__":
     unittest.main()

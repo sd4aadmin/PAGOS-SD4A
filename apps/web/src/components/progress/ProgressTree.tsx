@@ -4,13 +4,12 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, EyeOff, Eye, Loader2, Plus } from "lucide-react";
 import type { ChecklistItem, EngineerOption } from "@/types/project";
 
-export type ItemField = "weight" | "responsible_id" | "estimated_hours" | "target_date" | "percent";
+export type ItemField = "weight" | "responsible_id" | "estimated_hours" | "percent";
 
 export interface ItemPatch {
   name?: string;
   responsible_id?: string | null;
   estimated_hours?: number | null;
-  target_date?: string | null;
   active?: boolean;
   percent?: number;
 }
@@ -153,31 +152,16 @@ export function ProgressTree({
             </label>
           )}
 
-          {shown("target_date") && (
-            <label className="text-xs text-muted-foreground">
-              <span className="block">Fecha meta</span>
-              <input
-                type="date" aria-label={`Fecha meta de ${item.name}`}
-                defaultValue={item.target_date ?? ""} key={`d-${item.id}-${item.target_date ?? ""}`}
-                disabled={!editable("target_date") || !item.active || !leaf}
-                onBlur={(e) => { const v = e.target.value || null; if (v !== (item.target_date ?? null)) patch(item, { target_date: v }); }}
-                className="px-2 py-1.5 border border-border rounded-lg text-sm bg-background text-foreground disabled:opacity-60"
-              />
-            </label>
-          )}
-
           {shown("percent") && leaf && item.active && (
-            <label className="text-xs text-muted-foreground">
-              <span className="block">% avance</span>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground self-end py-1.5 cursor-pointer">
               <input
-                type="number" min={0} max={100} step={1} inputMode="numeric" aria-label={`Porcentaje de avance de ${item.name}`}
-                defaultValue={Math.round(pct)} key={`p-${item.id}-${Math.round(pct)}`} disabled={!editable("percent") || (canEditPercent ? !canEditPercent(item) : false)}
-                onBlur={(e) => {
-                  const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
-                  if (v !== Math.round(pct)) patch(item, { percent: v });
-                }}
-                className="w-16 px-2 py-1.5 border border-border rounded-lg text-sm bg-background text-foreground tabular-nums disabled:opacity-60"
+                type="checkbox" aria-label={`Marcar ${item.name} como hecho`}
+                checked={pct >= 100}
+                disabled={!editable("percent") || (canEditPercent ? !canEditPercent(item) : false)}
+                onChange={(e) => patch(item, { percent: e.target.checked ? 100 : 0 })}
+                className="w-5 h-5 rounded accent-[#0A7881] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
               />
+              <span className="font-semibold">Hecho</span>
             </label>
           )}
 

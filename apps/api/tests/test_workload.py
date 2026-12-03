@@ -15,8 +15,8 @@ CAP = {"ing": D("40")}
 
 def _item(**kw):
     base = dict(item_id="i1", responsible_id="ing", estimated_hours=D("10"), percent=50,
-                target_date=date(2026, 12, 4), project_code="SD4A-2026-001", project_status="IN_PROGRESS",
-                project_start=None, project_end=None, progress=50)
+                project_code="SD4A-2026-001", project_status="IN_PROGRESS",
+                project_start=None, project_end=date(2026, 12, 4), progress=50)
     base.update(kw)
     return WorkItem(**base)
 
@@ -58,17 +58,23 @@ class RepartoTest(unittest.TestCase):
         self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("5"))
 
     def test_una_fecha_lejana_divide_las_horas_por_numero_de_dias_habiles(self):
-        res = compute_workload([_item(estimated_hours=D("9"), percent=0, target_date=date(2026, 12, 14))], CAP, HOY)
+        res = compute_workload([_item(estimated_hours=D("9"), percent=0, project_end=date(2026, 12, 14))], CAP, HOY)
         s = _semanas(res)  # 9 días hábiles: 3 en la semana del 30/11, 5 en la del 7/12, 1 en la del 14/12
         self.assertEqual(s[date(2026, 11, 30)], D("3"))
         self.assertEqual(s[date(2026, 12, 7)], D("5"))
         self.assertEqual(s[date(2026, 12, 14)], D("1"))
 
     def test_item_vencido_va_a_la_semana_actual_y_se_cuenta(self):
-        res = compute_workload([_item(target_date=date(2026, 11, 25), percent=20)], CAP, HOY)  # 8 h pendientes
+        res = compute_workload([_item(project_end=date(2026, 11, 25), percent=20)], CAP, HOY)  # 8 h pendientes
         self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("8"))
         self.assertEqual(next(e for e in res.engineers if e.user_id == "ing").overdue_items, 1)
         self.assertEqual(res.alerts.overdue_count, 1)
+
+    def test_una_etapa_que_aun_no_empieza_reparte_desde_su_inicio(self):
+        item = _item(estimated_hours=D("10"), percent=0, project_start=date(2026, 12, 14), project_end=date(2026, 12, 18))
+        s = _semanas(compute_workload([item], CAP, HOY))
+        self.assertEqual(s[date(2026, 11, 30)], D("0"))
+        self.assertEqual(s[date(2026, 12, 14)], D("10"))
 
     def test_sin_horas_o_terminado_no_genera_carga(self):
         for item in (_item(estimated_hours=D("0")), _item(estimated_hours=None), _item(percent=100)):
@@ -76,12 +82,12 @@ class RepartoTest(unittest.TestCase):
             self.assertTrue(all(h == 0 for h in _semanas(res).values()))
 
     def test_fecha_en_sabado_reparte_hasta_el_viernes_anterior(self):
-        res = compute_workload([_item(estimated_hours=D("6"), percent=0, target_date=date(2026, 12, 5))], CAP, HOY)
+        res = compute_workload([_item(estimated_hours=D("6"), percent=0, project_end=date(2026, 12, 5))], CAP, HOY)
         self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("6"))
 
     def test_hoy_sabado_sin_dias_habiles_cae_en_la_semana_actual(self):
         sabado = date(2026, 12, 5)
-        res = compute_workload([_item(estimated_hours=D("4"), percent=0, target_date=date(2026, 12, 5))], CAP, sabado)
+        res = compute_workload([_item(estimated_hours=D("4"), percent=0, project_end=date(2026, 12, 5))], CAP, sabado)
         self.assertEqual(_semanas(res)[date(2026, 11, 30)], D("4"))
 
     def test_muestra_seis_semanas_desde_la_semana_actual(self):
@@ -94,7 +100,7 @@ class RepartoTest(unittest.TestCase):
 
 class AlertasTest(unittest.TestCase):
     def test_faltantes_solo_se_alertan_en_proyectos_en_curso(self):
-        sin = dict(responsible_id=None, estimated_hours=None, target_date=None)
+        sin = dict(responsible_id=None, estimated_hours=None, project_end=None)
         res = compute_workload([_item(**sin)], CAP, HOY)
         self.assertEqual([(a.project_code, a.missing) for a in res.alerts.unassigned_projects],
                          [("SD4A-2026-001", ("responsable", "horas", "fecha"))])

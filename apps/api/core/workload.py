@@ -1,15 +1,16 @@
 """
 Carga por ingeniero (función pura, sin base de datos).
 
-Las horas pendientes de cada ítem (horas estimadas × (100 − %) / 100) se reparten de forma uniforme
-entre los días hábiles (lunes a viernes) desde hoy hasta su fecha de entrega, y se suman por semana
-(lunes a domingo). Un ítem vencido, o cuya fecha no deja días hábiles por delante, carga su pendiente
-en la semana actual; un ítem sin fecha también (la carga no debe quedar oculta). Un ítem sin horas o
-al 100 % no carga nada.
+Las fechas son las de la etapa del proyecto (inicio → entrega); los ítems del checklist no llevan fecha
+propia. Las horas pendientes de cada ítem (horas estimadas × (100 − %) / 100) se reparten de forma uniforme
+entre los días hábiles (lunes a viernes) desde hoy —o desde el inicio, si la etapa aún no empieza— hasta la
+entrega, y se suman por semana (lunes a domingo). Si la entrega ya pasó, no deja días hábiles o el proyecto
+no tiene fecha de entrega, el pendiente carga en la semana actual (la carga no debe quedar oculta).
+Un ítem sin horas o al 100 % no carga nada.
 
-Las alertas solo miran proyectos En curso (`IN_PROGRESS`): ítems sin responsable/horas/fecha (agrupados
-por proyecto), ítems vencidos y proyectos con el avance atrasado más de `BEHIND_THRESHOLD` puntos
-respecto al tiempo transcurrido entre su inicio y su entrega.
+Las alertas solo miran proyectos En curso (`IN_PROGRESS`): ítems sin responsable u horas, proyectos sin fecha
+de entrega, ítems sin terminar con la entrega vencida y proyectos con el avance atrasado más de
+`BEHIND_THRESHOLD` puntos respecto al tiempo transcurrido.
 """
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -26,7 +27,6 @@ class WorkItem:
     responsible_id: str | None
     estimated_hours: Decimal | None
     percent: int
-    target_date: date | None
     project_code: str
     project_status: str
     project_start: date | None
@@ -110,11 +110,14 @@ def _distribute(item: WorkItem, today: date) -> dict[date, Decimal]:
     if hours == 0:
         return {}
     current = week_start(today)
-    if item.target_date is None or item.target_date < today:
+    if item.project_end is None or item.project_end < today:
         return {current: hours}
-    days = business_days(today, item.target_date)
+    begin = today
+    if item.project_start is not None and today < item.project_start <= item.project_end:
+        begin = item.project_start  # la etapa aún no empieza
+    days = business_days(begin, item.project_end)
     if not days:
-        return {current: hours}
+        return {week_start(begin): hours}
     per_week: dict[date, int] = {}
     for d in days:
         w = week_start(d)
@@ -146,7 +149,7 @@ def compute_workload(items: list[WorkItem], capacities: dict[str, Decimal], toda
         for w, h in _distribute(item, today).items():
             if w in load[item.responsible_id]:
                 load[item.responsible_id][w] += h
-        if item.target_date is not None and item.target_date < today and item.percent < 100:
+        if item.project_end is not None and item.project_end < today and item.percent < 100:
             overdue[item.responsible_id] += 1
 
     engineers = []
@@ -170,9 +173,9 @@ def compute_workload(items: list[WorkItem], capacities: dict[str, Decimal], toda
                 missing.add("responsable")
             if item.estimated_hours is None or item.estimated_hours <= 0:
                 missing.add("horas")
-            if item.target_date is None:
+            if item.project_end is None:
                 missing.add("fecha")
-            if item.target_date is not None and item.target_date < today:
+            if item.project_end is not None and item.project_end < today:
                 overdue_count += 1
         expected = _expected_percent(item, today)
         if expected is not None and item.project_code not in behind and expected - item.progress > BEHIND_THRESHOLD:

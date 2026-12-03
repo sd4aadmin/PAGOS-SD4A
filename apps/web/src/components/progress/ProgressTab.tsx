@@ -156,7 +156,7 @@ export function ProgressTab({
         <>
           {readOnly && (
             <p className="text-xs text-muted-foreground">
-              Los pesos, responsables, horas y fechas los define el administrador. Tú actualizas el % de los ítems asignados a ti.
+              Los pesos, responsables y horas los define el administrador. Tú marcas como hechos los ítems asignados a ti.
             </p>
           )}
           {engineerName && !readOnly && (
@@ -175,7 +175,7 @@ export function ProgressTab({
             items={data.items}
             engineers={shownEngineers}
             weightsOk={data.weights_ok}
-            readOnlyFields={readOnly ? ["weight", "responsible_id", "estimated_hours", "target_date"] : []}
+            readOnlyFields={readOnly ? ["weight", "responsible_id", "estimated_hours"] : []}
             canEditPercent={readOnly ? (i) => i.responsible_id === userId : undefined}
             onChange={(id: string, p: ItemPatch) => readOnly ? writeOwnPercent(id, p) : write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
             onSaveWeights={(parentId, weights) => write("/weights", "PUT", { parent_id: parentId, weights }, "No se pudieron guardar los pesos.")}
