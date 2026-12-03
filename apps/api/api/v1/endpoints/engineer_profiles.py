@@ -72,6 +72,18 @@ async def update_profile(
     return profile
 
 
+@router.post("/link")
+async def link_profiles(
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_roles(Role.ADMIN)),
+):
+    """Enlaza por correo los proyectos que solo tienen un perfil con la cuenta de ingeniero correspondiente."""
+    from core.engineer_link import link_projects_to_engineers
+    linked = await link_projects_to_engineers(db)
+    await db.commit()
+    return {"linked": linked}
+
+
 @router.delete("/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_profile(
     profile_id: str,

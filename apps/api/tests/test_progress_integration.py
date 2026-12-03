@@ -563,5 +563,16 @@ class EngineerAccountTest(PgCase):
         self.assertEqual(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = 'p_l9'")[0][0], r.json()["id"])
 
 
+    def test_el_endpoint_de_enlace_solo_lo_usa_el_administrador_y_enlaza_por_correo(self):
+        self.sql("INSERT INTO engineer_profiles (id, name, email) VALUES ('ep8', 'Con correo nuevo', 'ing2@example.com')")
+        self.make_project("p_l8", "SD4A-2026-138")
+        self.sql("UPDATE projects SET engineer_profile_id = 'ep8' WHERE id = 'p_l8'")
+        self.assertEqual(self.client.post("/api/v1/engineer-profiles/link", headers=self.login("ing@example.com")).status_code, 403)
+        r = self.client.post("/api/v1/engineer-profiles/link", headers=self._admin())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertGreaterEqual(r.json()["linked"], 1)
+        self.assertEqual(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = 'p_l8'")[0][0], "ing2")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ const schema = z.object({
   advance_percent: z.coerce.number().int().min(1).max(100),
   start_date: z.string().optional(),
   estimated_date: z.string().optional(),
-  engineer_profile_id: z.string().optional(),
+  assigned_engineer_id: z.string().optional(),
 });
 
 type FormData = z.infer<typeof schema>;
@@ -29,7 +29,7 @@ interface ClientOption {
   email: string;
 }
 
-interface EngineerProfile {
+interface EngineerAccount {
   id: string;
   name: string;
 }
@@ -53,7 +53,7 @@ export function CreateProjectModal({
   const dialog = useDialog(onClose);
   const [error, setError] = useState<string | null>(null);
   const [clients, setClients] = useState<ClientOption[]>([]);
-  const [engineerProfiles, setEngineerProfiles] = useState<EngineerProfile[]>([]);
+  const [engineers, setEngineers] = useState<EngineerAccount[]>([]);
   const [rawValue, setRawValue] = useState("");
 
   const { register, handleSubmit, setValue, formState: { errors, isSubmitting } } = useForm<FormData>({
@@ -66,9 +66,9 @@ export function CreateProjectModal({
       .then((r) => r.json())
       .then((data) => setClients(data.items ?? data))
       .catch(() => {});
-    proxyFetch("/engineer-profiles")
+    proxyFetch("/users?role=ENGINEER&is_active=true&limit=200")
       .then((r) => r.json())
-      .then((data: EngineerProfile[]) => setEngineerProfiles(Array.isArray(data) ? data : []))
+      .then((data: { items?: EngineerAccount[] }) => setEngineers(data.items ?? []))
       .catch(() => {});
   }, []);
 
@@ -162,16 +162,19 @@ export function CreateProjectModal({
             </Field>
           </div>
 
-          {engineerProfiles.length > 0 && (
-            <Field label="Ingeniero responsable" error={errors.engineer_profile_id?.message}>
-              <select {...register("engineer_profile_id")} className={inputCls}>
-                <option value="">Sin asignar</option>
-                {engineerProfiles.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
-              </select>
-            </Field>
-          )}
+          <Field label="Ingeniero responsable" error={errors.assigned_engineer_id?.message}>
+            <select {...register("assigned_engineer_id")} className={inputCls}>
+              <option value="">Sin asignar</option>
+              {engineers.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground mt-1">
+              {engineers.length === 0
+                ? "Aún no hay cuentas de ingeniero: créalas en Ingenieros para poder asignarlas."
+                : "Será el responsable por defecto de los ítems del avance."}
+            </p>
+          </Field>
 
           {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
 

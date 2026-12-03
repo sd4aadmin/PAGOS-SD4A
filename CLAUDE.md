@@ -141,6 +141,12 @@ Entregado force 100.
   of capacity, amber 80–100 %, red > 100 % (capacity default 40 h, `engineer_capacity`,
   `PUT /users/{id}/capacity`). A deactivated responsible counts as "sin responsable". Alerts only
   look at En curso projects.
+- **The project's engineer is an account**, not a profile: `projects.assigned_engineer_id` (an active
+  ENGINEER `User`, admin-only to change; validated in create/update). Legacy `engineer_profiles`
+  (name + optional email, no login) are linked to accounts by email (`core/engineer_link.py`) at startup,
+  when an ENGINEER user is created, and via `POST /engineer-profiles/link`. New checklists give the
+  project's engineer as default responsible of every leaf item; `POST /projects/{id}/progress/assign-engineer`
+  fills the empty ones on existing checklists. The Ingenieros page creates accounts (email + password).
 - The web proxy (`api/proxy/[...path]/route.ts`) must export every HTTP verb the API uses
   (`PUT` is needed by the weights/capacity endpoints).
 - Tests: pure units run with plain `unittest`; the integration tests (`tests/test_progress_integration.py`)

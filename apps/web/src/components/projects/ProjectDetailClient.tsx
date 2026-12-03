@@ -229,6 +229,7 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
             projectId={project.id}
             projectCode={project.code}
             status={project.status}
+            engineerName={project.assigned_engineer_name}
             onChanged={() => load(true)}
           />
         </div>
@@ -315,7 +316,7 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
             <span className="truncate block">{project.client_name}</span>
           </InfoCard>
           <InfoCard icon={<FolderKanban className="w-4 h-4" />} label="Ingeniero" color="#0A7881">
-            {project.engineer_profile_name ?? "Sin asignar"}
+            {project.assigned_engineer_name ?? project.engineer_profile_name ?? "Sin asignar"}
           </InfoCard>
         </div>
       </div>
@@ -374,8 +375,9 @@ export function ProjectDetailClient({ projectId, role }: { projectId: string; ro
       {isAdmin && (
         <EngineersPanel
           projectId={project.id}
-          currentProfileId={project.engineer_profile_id}
-          currentProfileName={project.engineer_profile_name}
+          assignedId={project.assigned_engineer_id}
+          assignedName={project.assigned_engineer_name}
+          legacyName={project.engineer_profile_name}
           isAdmin={isAdmin}
           onUpdated={load}
         />
@@ -477,28 +479,28 @@ function StatusPipeline({ current }: { current: ProjectStatus }) {
 /* ── Panel ingeniero ── */
 type EngineerProfile = { id: string; name: string };
 
-function EngineersPanel({ projectId, currentProfileId, currentProfileName, isAdmin, onUpdated }: {
-  projectId: string; currentProfileId?: string | null; currentProfileName?: string | null;
+function EngineersPanel({ projectId, assignedId, assignedName, legacyName, isAdmin, onUpdated }: {
+  projectId: string; assignedId?: string | null; assignedName?: string | null; legacyName?: string | null;
   isAdmin: boolean; onUpdated: () => void;
 }) {
   const [profiles, setProfiles] = useState<EngineerProfile[]>([]);
-  const [selectedId, setSelectedId] = useState(currentProfileId ?? "");
+  const [selectedId, setSelectedId] = useState(assignedId ?? "");
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return;
-    proxyFetch("/engineer-profiles").then(r => r.json()).then(d => setProfiles(Array.isArray(d) ? d : []));
+    proxyFetch("/users?role=ENGINEER&is_active=true&limit=200").then(r => r.json()).then(d => setProfiles(d.items ?? []));
   }, [isAdmin]);
 
-  useEffect(() => { setSelectedId(currentProfileId ?? ""); }, [currentProfileId]);
+  useEffect(() => { setSelectedId(assignedId ?? ""); }, [assignedId]);
 
   async function saveProfile() {
     setSaving(true);
     await proxyFetch(`/projects/${projectId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ engineer_profile_id: selectedId || null }),
+      body: JSON.stringify({ assigned_engineer_id: selectedId || null }),
     });
     setEditing(false);
     await onUpdated();
@@ -516,7 +518,7 @@ function EngineersPanel({ projectId, currentProfileId, currentProfileName, isAdm
             onClick={() => setEditing(true)}
             className="flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-xl border border-border hover:bg-muted transition-colors text-muted-foreground"
           >
-            <UserPlus className="w-3 h-3" /> {currentProfileId ? "Cambiar" : "Asignar"}
+            <UserPlus className="w-3 h-3" /> {assignedId ? "Cambiar" : "Asignar"}
           </button>
         )}
       </div>
@@ -543,14 +545,18 @@ function EngineersPanel({ projectId, currentProfileId, currentProfileName, isAdm
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
-      ) : currentProfileName ? (
+      ) : (assignedName ?? legacyName) ? (
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-full flex items-center justify-center" style={{ background: "rgba(10,120,129,0.10)" }}>
             <Users className="w-4 h-4" style={{ color: "#0A7881" }} />
           </div>
           <div>
-            <p className="font-semibold text-foreground text-sm">{currentProfileName}</p>
-            <p className="text-xs text-muted-foreground">Ingeniero asignado</p>
+            <p className="font-semibold text-foreground text-sm">{assignedName ?? legacyName}</p>
+            <p className="text-xs text-muted-foreground">
+              {assignedName
+                ? "Ingeniero asignado · con acceso a la plataforma"
+                : "Sin cuenta: créala en Ingenieros (con el mismo correo) para que pueda ingresar"}
+            </p>
           </div>
         </div>
       ) : (

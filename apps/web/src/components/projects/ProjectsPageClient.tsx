@@ -55,9 +55,9 @@ export function ProjectsPageClient({ role }: { role: string }) {
 
   useEffect(() => {
     if (role !== "ADMIN") return;
-    proxyFetch("/engineer-profiles")
+    proxyFetch("/users?role=ENGINEER&is_active=true&limit=200")
       .then(r => r.json())
-      .then((d: { id: string; name: string }[]) => setEngineerProfiles(Array.isArray(d) ? d : []))
+      .then((d: { items?: { id: string; name: string }[] }) => setEngineerProfiles(d.items ?? []))
       .catch(() => {});
   }, [role]);
 
@@ -92,7 +92,7 @@ export function ProjectsPageClient({ role }: { role: string }) {
   const filtered = projects
     .filter((p) => {
       if (statusFilter !== "ALL" && p.status !== statusFilter) return false;
-      if (engineerFilter !== "ALL" && p.engineer_profile_id !== engineerFilter) return false;
+      if (engineerFilter !== "ALL" && p.assigned_engineer_id !== engineerFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || (p.client_name ?? "").toLowerCase().includes(q);
@@ -310,10 +310,10 @@ export function ProjectsPageClient({ role }: { role: string }) {
                     {/* Ingeniero */}
                     {(isAdmin || role === "ENGINEER") && (
                       <td className="px-5 py-4">
-                        {p.engineer_profile_name ? (
+                        {(p.assigned_engineer_name ?? p.engineer_profile_name) ? (
                           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                             <HardHat className="w-3.5 h-3.5 shrink-0" />
-                            {p.engineer_profile_name}
+                            {(p.assigned_engineer_name ?? p.engineer_profile_name)}
                           </span>
                         ) : (
                           <span className="text-xs text-muted-foreground/40">—</span>
@@ -382,9 +382,9 @@ export function ProjectsPageClient({ role }: { role: string }) {
                     <span className="text-sm font-black text-foreground">{COP.format(Number(p.total_value))}</span>
                   )}
                   <div className="flex items-center gap-3 text-xs text-muted-foreground ml-auto">
-                    {p.engineer_profile_name && (
+                    {(p.assigned_engineer_name ?? p.engineer_profile_name) && (
                       <span className="flex items-center gap-1">
-                        <HardHat className="w-3 h-3" /> {p.engineer_profile_name}
+                        <HardHat className="w-3 h-3" /> {(p.assigned_engineer_name ?? p.engineer_profile_name)}
                       </span>
                     )}
                     <ArrowRight className="w-4 h-4" />

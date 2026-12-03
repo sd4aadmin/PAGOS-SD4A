@@ -16,14 +16,16 @@ const FIELD_LABELS: Record<string, string> = {
 
 /** Pestaña "Avance" del proyecto (solo administrador): árbol del checklist, total e historial. */
 export function ProgressTab({
-  projectId, projectCode, status, onChanged,
-}: { projectId: string; projectCode: string; status: ProjectStatus; onChanged: () => void }) {
+  projectId, projectCode, status, engineerName, onChanged,
+}: { projectId: string; projectCode: string; status: ProjectStatus; engineerName?: string | null; onChanged: () => void }) {
   const [data, setData] = useState<Checklist | null>(null);
   const [engineers, setEngineers] = useState<EngineerOption[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [showActivate, setShowActivate] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<ChecklistHistoryEntry[] | null>(null);
+  const [assignMsg, setAssignMsg] = useState<string | null>(null);
+  const [assigning, setAssigning] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -62,6 +64,23 @@ export function ProgressTab({
       return null;
     } catch {
       return NETWORK_ERROR_MESSAGE;
+    }
+  }
+
+  async function assignEngineer() {
+    setAssigning(true);
+    setAssignMsg(null);
+    try {
+      const res = await proxyFetch(`/projects/${projectId}/progress/assign-engineer`, { method: "POST" });
+      if (!res.ok) { setAssignMsg(await apiErrorMessage(res, "No se pudo asignar.")); return; }
+      const { assigned } = await res.json();
+      setAssignMsg(assigned === 0 ? "Todos los ítems ya tienen responsable." : `${assigned} ${assigned === 1 ? "ítem asignado" : "ítems asignados"} a ${engineerName}.`);
+      await load();
+      onChanged();
+    } catch {
+      setAssignMsg(NETWORK_ERROR_MESSAGE);
+    } finally {
+      setAssigning(false);
     }
   }
 
@@ -108,6 +127,18 @@ export function ProgressTab({
 
       {data && data.items.length > 0 && (
         <>
+          {engineerName && (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <button
+                onClick={assignEngineer} disabled={assigning}
+                className="px-3 py-1.5 rounded-lg border border-border font-semibold text-foreground hover:bg-muted disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {assigning && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                Asignar a {engineerName} los ítems sin responsable
+              </button>
+              {assignMsg && <span role="status" className="text-muted-foreground">{assignMsg}</span>}
+            </div>
+          )}
           <ProgressTree
             items={data.items}
             engineers={engineers}

@@ -16,17 +16,21 @@ export function CreateUserModal({
   onClose,
   onCreated,
   defaultRole = "CLIENT",
+  initialName = "",
+  initialEmail = "",
 }: {
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (user?: { id: string; email: string }) => void;
   defaultRole?: "ADMIN" | "ENGINEER" | "CLIENT";
+  initialName?: string;
+  initialEmail?: string;
 }) {
   const dialog = useDialog(onClose);
   const isEngineer = defaultRole === "ENGINEER";
 
   // Engineer-simple state
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [name, setName] = useState(initialName);
+  const [email, setEmail] = useState(initialEmail);
   const [engineerPassword, setEngineerPassword] = useState("");
   const [existingEmails, setExistingEmails] = useState<string[]>([]);
   const [useExisting, setUseExisting] = useState(false);
@@ -62,6 +66,7 @@ export function CreateUserModal({
     if (!isEngineer && auto_password.length < 8) { setError("La contraseña debe tener mínimo 8 caracteres"); return; }
 
     setLoading(true);
+    let created: { id: string; email: string } | undefined;
     try {
       const res = await proxyFetch("/users", {
         method: "POST",
@@ -79,13 +84,14 @@ export function CreateUserModal({
         setError(await apiErrorMessage(res, "No se pudo crear el usuario."));
         return;
       }
+      created = await res.json();
     } catch {
       setError(NETWORK_ERROR_MESSAGE);
       return;
     } finally {
       setLoading(false);
     }
-    onCreated();
+    onCreated(created);
     onClose();
   }
 
