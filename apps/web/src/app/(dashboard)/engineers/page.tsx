@@ -3,6 +3,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { CreateUserModal } from "@/components/users/CreateUserModal";
+import { UserPasswordModal } from "@/components/users/UserPasswordModal";
+import { ConfirmDeleteModal } from "@/components/ui/ConfirmDeleteModal";
+import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
+import type { User } from "@/types/user";
 import { Plus, Trash2, Loader2, HardHat, KeyRound } from "lucide-react";
 
 interface EngineerProfile {
@@ -30,6 +34,10 @@ export default function EngineersPage() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState<{ profile?: EngineerProfile } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [passwordFor, setPasswordFor] = useState<EngineerAccount | null>(null);
+  const [toDelete, setToDelete] = useState<EngineerAccount | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -64,6 +72,23 @@ export default function EngineersPage() {
       if (linked > 0) setNotice(`${linked} ${linked === 1 ? "proyecto quedó asignado" : "proyectos quedaron asignados"} a la nueva cuenta.`);
     }
     load();
+  }
+
+  async function deleteAccount() {
+    if (!toDelete) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await proxyFetch(`/users/${toDelete.id}`, { method: "DELETE" });
+      if (!res.ok) { setDeleteError(await apiErrorMessage(res, "No se pudo eliminar la cuenta.")); return; }
+      setNotice(`Se eliminó la cuenta de ${toDelete.name}.`);
+      setToDelete(null);
+      load();
+    } catch {
+      setDeleteError(NETWORK_ERROR_MESSAGE);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function deleteProfile(p: EngineerProfile) {
@@ -117,7 +142,24 @@ export default function EngineersPage() {
               <div className="grid gap-3">
                 {accounts.map((a) => (
                   <Row key={a.id} title={a.name} subtitle={a.email}
-                    badge={a.is_active ? undefined : "Desactivado"} />
+                    badge={a.is_active ? undefined : "Desactivado"}
+                    actions={
+                      <>
+                        <button
+                          onClick={() => setPasswordFor(a)} aria-label={`Cambiar la contraseña de ${a.name}`}
+                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-border hover:bg-muted text-foreground"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Cambiar contraseña</span>
+                        </button>
+                        <button
+                          onClick={() => { setDeleteError(null); setToDelete(a); }} aria-label={`Eliminar la cuenta de ${a.name}`} title="Eliminar cuenta"
+                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-muted-foreground hover:text-red-500"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </>
+                    } />
                 ))}
               </div>
             )}
@@ -156,6 +198,21 @@ export default function EngineersPage() {
             </section>
           )}
         </>
+      )}
+
+      {passwordFor && (
+        <UserPasswordModal user={passwordFor as unknown as User} onClose={() => setPasswordFor(null)} />
+      )}
+
+      {toDelete && (
+        <ConfirmDeleteModal
+          title="Eliminar cuenta de ingeniero"
+          description={`Vas a eliminar la cuenta de ${toDelete.name} (${toDelete.email}). Ya no podrá ingresar, y sus proyectos e ítems del avance quedarán sin ingeniero asignado. Esta acción no se puede deshacer.`}
+          loading={deleting}
+          error={deleteError}
+          onCancel={() => { setToDelete(null); setDeleteError(null); }}
+          onConfirm={deleteAccount}
+        />
       )}
 
       {creating && (

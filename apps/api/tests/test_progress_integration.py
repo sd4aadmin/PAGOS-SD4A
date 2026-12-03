@@ -574,5 +574,25 @@ class EngineerAccountTest(PgCase):
         self.assertEqual(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = 'p_l8'")[0][0], "ing2")
 
 
+    def test_eliminar_la_cuenta_de_un_ingeniero_con_proyectos_y_entregables(self):
+        from models.user import User
+        from models.deliverable import Deliverable
+        from core.security import hash_password
+
+        async def go(s):
+            s.add(User(id="ing_del", email="borrar@example.com", name="Por borrar", password_hash=hash_password("Prueba-12345"), role="ENGINEER"))
+        self.with_session(go)
+        pid = self._crear(assigned_engineer_id="ing_del").json()["id"]
+
+        async def entregable(s):
+            s.add(Deliverable(id="d_del", project_id=pid, uploaded_by="ing_del", name="Plano"))
+        self.with_session(entregable)
+        r = self.client.delete("/api/v1/users/ing_del", headers=self._admin())
+        self.assertEqual(r.status_code, 204, r.text)
+        self.assertIsNone(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = :p", p=pid)[0][0])
+        self.assertEqual(self.sql("SELECT uploaded_by FROM deliverables WHERE id = 'd_del'"), [(None,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p AND responsible_id IS NOT NULL", p=pid)[0][0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

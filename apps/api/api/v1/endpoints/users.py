@@ -204,6 +204,7 @@ async def delete_user(
     from models.project_file import ProjectFile
     from models.payment import Payment
     from models.activity_log import ActivityLog
+    from models.deliverable import Deliverable
     from sqlalchemy import delete as sql_delete, update as sql_update
 
     # Bloquear si es cliente con proyectos (no se puede reasignar automáticamente)
@@ -219,6 +220,7 @@ async def delete_user(
     # Limpiar todas las referencias antes de eliminar
     await db.execute(sql_delete(ProjectMember).where(ProjectMember.user_id == user_id))
     await db.execute(sql_update(ActivityLog).where(ActivityLog.user_id == user_id).values(user_id=None))
+    await db.execute(sql_update(Deliverable).where(Deliverable.uploaded_by == user_id).values(uploaded_by=None))
     # project_files y payments tienen uploaded_by/user_id NOT NULL → reemplazar con el admin actual
     await db.execute(sql_update(ProjectFile).where(ProjectFile.uploaded_by == user_id).values(uploaded_by=current_user.id))
     await db.execute(sql_update(Payment).where(Payment.user_id == user_id).values(user_id=current_user.id))
