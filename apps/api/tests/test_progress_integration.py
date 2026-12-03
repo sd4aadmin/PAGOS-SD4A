@@ -723,5 +723,16 @@ class StageDatesTest(PgCase):
         self.assertEqual(self.sql("SELECT count(*) FROM activity_logs WHERE project_id = 'p_s4' AND action = 'PROJECT_UPDATED'")[0][0], 1)
 
 
+    def test_mis_items_salen_en_el_orden_del_checklist(self):
+        self.make_project("p_s5", "SD4A-2026-154")
+        h = self.login("admin@example.com")
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_s5'")
+        self.client.post("/api/v1/projects/p_s5/progress/activate", headers=h)
+        mios = self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()
+        self.assertEqual([x["path"] for x in mios if x["project_id"] == "p_s5"],
+                         ["Modelo de análisis", "Planos › Geometría", "Planos › Despieces", "Planos › Conectores",
+                          "Memorias", "Cantidades"])
+
+
 if __name__ == "__main__":
     unittest.main()
