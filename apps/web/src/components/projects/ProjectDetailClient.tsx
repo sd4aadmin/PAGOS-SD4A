@@ -368,7 +368,7 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
             </button>
           )}
         </div>
-        <StatusPipeline current={project.status} />
+        <StatusPipeline current={project.status} fullyPaid={project.fully_paid} />
         <p className="text-xs text-muted-foreground">{statusHint(project, advanceAmount)}</p>
       </div>
 
@@ -457,19 +457,24 @@ function statusHint(p: Project, advanceAmount: number): string {
 }
 
 /* ── Pipeline visual ── */
-function StatusPipeline({ current }: { current: ProjectStatus }) {
-  const steps: ProjectStatus[] = ["PENDING_ADVANCE", "IN_PROGRESS", "FINISHED", "DELIVERED"];
-  const idx = steps.indexOf(current);
-  const SHORT: Record<string, string> = {
-    PENDING_ADVANCE: "Anticipo", IN_PROGRESS: "En curso", FINISHED: "Terminado", DELIVERED: "Entregado",
-  };
+function StatusPipeline({ current, fullyPaid }: { current: ProjectStatus; fullyPaid: boolean }) {
+  // "Pago total" no es un estado: se enciende cuando los pagos cubren el valor (puede pasar antes de terminar)
+  const steps = [
+    { key: "PENDING_ADVANCE", label: "Anticipo" },
+    { key: "IN_PROGRESS", label: "En curso" },
+    { key: "FINISHED", label: "Terminado" },
+    { key: "FULL_PAYMENT", label: "Pago total" },
+    { key: "DELIVERED", label: "Entregado" },
+  ];
+  const idx = steps.findIndex((s) => s.key === current);
   return (
-    <div className="flex items-start gap-0 overflow-x-auto pb-2 -mx-1 px-1">
+    <ol className="flex items-start gap-0 overflow-x-auto pb-2 -mx-1 px-1" aria-label="Etapas del proyecto">
       {steps.map((s, i) => {
-        const done   = i < idx;
-        const active = i === idx;
+        const payment = s.key === "FULL_PAYMENT";
+        const done = payment ? fullyPaid : i < idx || current === "DELIVERED";
+        const active = !payment && i === idx && current !== "DELIVERED";
         return (
-          <div key={s} className="flex items-start gap-0 shrink-0">
+          <li key={s.key} className="flex items-start gap-0 shrink-0" aria-current={active ? "step" : undefined}>
             <div className="flex flex-col items-center gap-1.5 min-w-[52px]">
               <div className={cn(
                 "w-8 h-8 rounded-full border-2 flex items-center justify-center text-xs font-black transition-all",
@@ -481,18 +486,18 @@ function StatusPipeline({ current }: { current: ProjectStatus }) {
               </div>
               <span className={cn(
                 "text-[10px] text-center leading-tight px-0.5",
-                active ? "font-bold" : "text-muted-foreground"
-              )} style={active ? { color: "#0A7881" } : {}}>
-                {SHORT[s]}
+                active || (payment && done) ? "font-bold" : "text-muted-foreground"
+              )} style={active || (payment && done) ? { color: "#0A7881" } : {}}>
+                {s.label}
               </span>
             </div>
             {i < steps.length - 1 && (
-              <div className={cn("h-0.5 w-10 sm:w-16 mt-4 shrink-0", done ? "bg-[#0A7881]" : "bg-border")} />
+              <div className={cn("h-0.5 w-8 sm:w-14 mt-4 shrink-0", done && i < idx ? "bg-[#0A7881]" : "bg-border")} aria-hidden="true" />
             )}
-          </div>
+          </li>
         );
       })}
-    </div>
+    </ol>
   );
 }
 
