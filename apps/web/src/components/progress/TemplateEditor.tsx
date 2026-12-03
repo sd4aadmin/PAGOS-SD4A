@@ -57,9 +57,8 @@ export function TemplateEditor() {
         {data && (
           <ProgressTree
             items={data.items}
-            engineers={[]}
             weightsOk={data.weights_ok}
-            hiddenFields={["responsible_id", "estimated_hours", "percent"]}
+            hiddenFields={["estimated_hours", "percent"]}
             renamable
             onChange={(id: string, p: ItemPatch) => write(`/items/${id}`, "PATCH", { name: p.name, active: p.active }, "No se pudo guardar el cambio.")}
             onSaveWeights={(parentId, weights) => write("/weights", "PUT", { parent_id: parentId, weights }, "No se pudieron guardar los pesos.")}

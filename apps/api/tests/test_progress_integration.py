@@ -200,16 +200,6 @@ class AdminChecklistTest(PgCase):
         r = self.client.patch(f"/api/v1/projects/p_a6/progress/items/{planos}", headers=self._admin(), json={"percent": 40})
         self.assertEqual(r.status_code, 400, r.text)
 
-    def test_el_responsable_debe_ser_un_ingeniero_activo(self):
-        self.make_project("p_a7", "SD4A-2026-106")
-        self._activar("p_a7")
-        item = self._id("p_a7", "Memorias")
-        url = f"/api/v1/projects/p_a7/progress/items/{item}"
-        self.assertEqual(self.client.patch(url, headers=self._admin(), json={"responsible_id": "cli"}).status_code, 400)
-        self.assertEqual(self.client.patch(url, headers=self._admin(), json={"responsible_id": "adm"}).status_code, 400)
-        self.assertEqual(self.client.patch(url, headers=self._admin(), json={"responsible_id": "ing"}).status_code, 200)
-        self.assertEqual(self.client.patch(url, headers=self._admin(), json={"responsible_id": None}).status_code, 200)
-
     def test_dos_cambios_seguidos_dejan_el_total_igual_al_calculo_desde_cero(self):
         from core.progress_calc import Node, compute
         self.make_project("p_a8", "SD4A-2026-107")
@@ -304,54 +294,45 @@ class EngineerAndLoadTest(PgCase):
     def _admin(self):
         return self.login("admin@example.com")
 
-    def _preparar(self, project_id, code, asignaciones):
-        """Crea un proyecto con checklist y asigna responsables {nombre_item: user_id}."""
+    def _preparar(self, project_id, code, ingeniero="ing"):
+        """Proyecto con checklist e ingeniero asignado (que responde por todos los ítems)."""
         self.make_project(project_id, code)
+        self.sql("UPDATE projects SET assigned_engineer_id = :u WHERE id = :p", u=ingeniero, p=project_id)
         self.client.post(f"/api/v1/projects/{project_id}/progress/activate", headers=self._admin())
-        ids = {}
-        for it in self.client.get(f"/api/v1/projects/{project_id}/progress", headers=self._admin()).json()["items"]:
-            ids[it["name"]] = it["id"]
-        for nombre, uid in asignaciones.items():
-            r = self.client.patch(f"/api/v1/projects/{project_id}/progress/items/{ids[nombre]}",
-                                  headers=self._admin(), json={"responsible_id": uid, "estimated_hours": 10})
-            self.assertEqual(r.status_code, 200, r.text)
-        return ids
+        items = self.client.get(f"/api/v1/projects/{project_id}/progress", headers=self._admin()).json()["items"]
+        return {i["name"]: i["id"] for i in items}
 
-    def test_el_ingeniero_ve_solo_sus_items_hoja(self):
-        ids = self._preparar("p_e1", "SD4A-2026-110", {"Memorias": "ing", "Cantidades": "ing2", "Geometría": "ing"})
+    def test_el_ingeniero_ve_los_items_hoja_de_sus_proyectos(self):
+        mio = self._preparar("p_e1", "SD4A-2026-110")
+        ajeno = self._preparar("p_e1b", "SD4A-2026-111", "ing2")
         r = self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com"))
         self.assertEqual(r.status_code, 200, r.text)
         mios = {x["item_id"]: x for x in r.json()}
-        self.assertIn(ids["Memorias"], mios)
-        self.assertNotIn(ids["Cantidades"], mios)
-        geom = mios[ids["Geometría"]]
-        self.assertEqual(geom["path"], "Planos › Geometría")
-        self.assertEqual(geom["project_code"], "SD4A-2026-110")
-        self.assertEqual(Decimal(str(geom["pending_hours"])), Decimal("10"))
-        self.assertFalse(geom["overdue"])
+        self.assertIn(mio["Memorias"], mios)
+        self.assertNotIn(ajeno["Memorias"], mios)
+        self.assertNotIn(mio["Planos"], mios)  # una fase con subfases no se marca
+        self.assertEqual(mios[mio["Geometría"]]["path"], "Planos › Geometría")
+        self.assertFalse(mios[mio["Geometría"]]["overdue"])
 
-    def test_actualizar_el_percent_propio_recalcula_y_audita_y_el_ajeno_da_403(self):
-        ids = self._preparar("p_e2", "SD4A-2026-111", {"Memorias": "ing", "Cantidades": "ing2"})
-        propio = f"/api/v1/progress/items/{ids['Memorias']}/percent"
-        ajeno = f"/api/v1/progress/items/{ids['Cantidades']}/percent"
-        h = self.login("ing@example.com")
-        self.assertEqual(self.client.patch(ajeno, headers=h, json={"percent": 50}).status_code, 403)
-        r = self.client.patch(propio, headers=h, json={"percent": 50})
+    def test_actualizar_el_percent_recalcula_y_audita_y_otro_ingeniero_recibe_403(self):
+        ids = self._preparar("p_e2", "SD4A-2026-112")
+        url = f"/api/v1/progress/items/{ids['Memorias']}/percent"
+        self.assertEqual(self.client.patch(url, headers=self.login("ing2@example.com"), json={"percent": 50}).status_code, 403)
+        r = self.client.patch(url, headers=self.login("ing@example.com"), json={"percent": 50})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.sql("SELECT progress_checklist FROM projects WHERE id='p_e2'")[0][0], Decimal("10.00"))
         self.assertEqual(self.sql("SELECT field, old_value, new_value, user_id FROM project_progress_history "
                                   "WHERE item_id = :i AND field = 'percent'", i=ids["Memorias"]), [("percent", "0", "50", "ing")])
 
     def test_percent_fuera_de_rango_da_422_y_una_fase_con_subfases_da_400(self):
-        ids = self._preparar("p_e3", "SD4A-2026-112", {"Memorias": "ing"})
-        h = self.login("ing@example.com")
-        self.assertEqual(self.client.patch(f"/api/v1/progress/items/{ids['Memorias']}/percent", headers=h,
+        ids = self._preparar("p_e3", "SD4A-2026-113")
+        self.assertEqual(self.client.patch(f"/api/v1/progress/items/{ids['Memorias']}/percent", headers=self.login("ing@example.com"),
                                            json={"percent": 101}).status_code, 422)
         self.assertEqual(self.client.patch(f"/api/v1/progress/items/{ids['Planos']}/percent",
                                            headers=self._admin(), json={"percent": 10}).status_code, 400)
 
     def test_el_administrador_tambien_puede_actualizar_el_percent(self):
-        ids = self._preparar("p_e4", "SD4A-2026-113", {})
+        ids = self._preparar("p_e4", "SD4A-2026-114")
         r = self.client.patch(f"/api/v1/progress/items/{ids['Memorias']}/percent", headers=self._admin(), json={"percent": 100})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.sql("SELECT progress_checklist FROM projects WHERE id='p_e4'")[0][0], Decimal("20.00"))
@@ -369,15 +350,14 @@ class EngineerAndLoadTest(PgCase):
     def test_los_administradores_no_usan_mine(self):
         self.assertEqual(self.client.get("/api/v1/progress/mine", headers=self._admin()).status_code, 403)
 
-    def test_un_responsable_desactivado_no_carga_y_su_item_cuenta_como_sin_responsable(self):
-        self._preparar("p_e5", "SD4A-2026-114", {"Memorias": "ing_off"})
+    def test_un_ingeniero_desactivado_no_carga_y_su_proyecto_cuenta_como_sin_responsable(self):
+        self._preparar("p_e5", "SD4A-2026-115", "ing_off")
         self.sql("UPDATE users SET is_active = false WHERE id = 'ing_off'")
-        self.sql("UPDATE project_progress_items SET target_date = current_date + 3 WHERE project_id = 'p_e5'")
         r = self.client.get("/api/v1/progress/workload", headers=self._admin())
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         self.assertNotIn("ing_off", [e["user_id"] for e in body["engineers"]])
-        alerta = next(a for a in body["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-114")
+        alerta = next(a for a in body["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-115")
         self.assertIn("responsable", alerta["missing"])
 
     def test_la_capacidad_fijada_se_refleja_en_la_carga(self):
@@ -392,14 +372,14 @@ class EngineerAndLoadTest(PgCase):
         self.assertEqual(self.client.put("/api/v1/users/ing/capacity", headers=self.login("ing@example.com"),
                                          json={"weekly_hours": 30}).status_code, 403)
 
-    def test_eliminar_a_un_responsable_deja_su_rastro_en_nulo_sin_fallar(self):
-        ids = self._preparar("p_e6", "SD4A-2026-115", {"Memorias": "ing3"})
+    def test_eliminar_a_un_ingeniero_deja_su_rastro_en_nulo_sin_fallar(self):
+        ids = self._preparar("p_e6", "SD4A-2026-116", "ing3")
         self.sql("INSERT INTO engineer_capacity (user_id, weekly_hours) VALUES ('ing3', 20)")
         self.client.patch(f"/api/v1/progress/items/{ids['Memorias']}/percent", headers=self.login("ing3@example.com"),
                           json={"percent": 25})
         r = self.client.delete("/api/v1/users/ing3", headers=self._admin())
         self.assertEqual(r.status_code, 204, r.text)
-        self.assertIsNone(self.sql("SELECT responsible_id FROM project_progress_items WHERE id = :i", i=ids["Memorias"])[0][0])
+        self.assertIsNone(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = 'p_e6'")[0][0])
         filas = self.sql("SELECT user_id FROM project_progress_history WHERE item_id = :i AND field = 'percent'", i=ids["Memorias"])
         self.assertEqual(filas, [(None,)])
 
@@ -416,8 +396,7 @@ class ReviewFixesTest(PgCase):
 
     def test_la_carga_no_falla_con_proyectos_que_tienen_fecha_de_inicio_y_entrega(self):
         ids = self._preparar("p_f1", "SD4A-2026-120")
-        self.client.patch(f"/api/v1/projects/p_f1/progress/items/{ids['Memorias']}", headers=self._admin(),
-                          json={"responsible_id": "ing", "estimated_hours": 10, "target_date": "2026-12-20"})
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_f1'")
         self.sql("UPDATE projects SET start_date = '2026-11-01 05:00+00', estimated_date = '2026-12-31 05:00+00' WHERE id = 'p_f1'")
         r = self.client.get("/api/v1/progress/workload", headers=self._admin())
         self.assertEqual(r.status_code, 200, r.text)
@@ -426,8 +405,7 @@ class ReviewFixesTest(PgCase):
     def test_los_hijos_de_una_fase_desactivada_no_cuentan_como_trabajo_vivo(self):
         ids = self._preparar("p_f2", "SD4A-2026-121")
         h = self._admin()
-        self.client.patch(f"/api/v1/projects/p_f2/progress/items/{ids['Geometría']}", headers=h,
-                          json={"responsible_id": "ing", "estimated_hours": 6, "target_date": "2026-12-18"})
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_f2'")
         mine = lambda: [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()]
         self.assertIn(ids["Geometría"], mine())
         self.client.patch(f"/api/v1/projects/p_f2/progress/items/{ids['Planos']}", headers=h, json={"active": False})
@@ -435,9 +413,6 @@ class ReviewFixesTest(PgCase):
         r = self.client.patch(f"/api/v1/progress/items/{ids['Geometría']}/percent", headers=self.login("ing@example.com"),
                               json={"percent": 50})
         self.assertEqual(r.status_code, 400, r.text)
-        w = self.client.get("/api/v1/progress/workload", headers=h).json()
-        self.assertNotIn("SD4A-2026-121", [a["project_code"] for a in w["alerts"]["unassigned_projects"]
-                                           if "responsable" in a["missing"] and False])
 
     def test_pesos_con_mas_de_dos_decimales_se_rechazan(self):
         ids = self._preparar("p_f3", "SD4A-2026-122")
@@ -474,23 +449,6 @@ class EngineerAccountTest(PgCase):
         with mock.patch("core.email.fire"):
             return self.client.post("/api/v1/projects", headers=self._admin(), json=body)
 
-    def test_un_proyecto_nuevo_con_ingeniero_asigna_los_items_hoja_a_esa_cuenta(self):
-        r = self._crear(assigned_engineer_id="ing")
-        self.assertEqual(r.status_code, 201, r.text)
-        body = r.json()
-        self.assertEqual(body["assigned_engineer_id"], "ing")
-        self.assertEqual(body["assigned_engineer_name"], "Engineer")
-        filas = self.sql("SELECT i.name, i.responsible_id, EXISTS (SELECT 1 FROM project_progress_items c WHERE c.parent_id = i.id) "
-                         "FROM project_progress_items i WHERE i.project_id = :p", p=body["id"])
-        self.assertEqual(len(filas), 7)
-        for nombre, responsable, tiene_hijos in filas:
-            self.assertEqual(responsable, None if tiene_hijos else "ing", nombre)
-
-    def test_un_proyecto_sin_ingeniero_deja_los_items_sin_responsable(self):
-        body = self._crear().json()
-        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p AND responsible_id IS NOT NULL",
-                                  p=body["id"])[0][0], 0)
-
     def test_solo_una_cuenta_de_ingeniero_activa_puede_asignarse(self):
         self.assertEqual(self._crear(assigned_engineer_id="cli").status_code, 400)
         self.assertEqual(self._crear(assigned_engineer_id="no-existe").status_code, 400)
@@ -511,29 +469,6 @@ class EngineerAccountTest(PgCase):
         r = self.client.patch(url, headers=self._admin(), json={"assigned_engineer_id": None})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIsNone(r.json()["assigned_engineer_id"])
-
-    def test_asignar_al_ingeniero_del_proyecto_llena_solo_los_vacios_y_deja_historial(self):
-        pid = self._crear().json()["id"]
-        items = {i["name"]: i["id"] for i in self.client.get(f"/api/v1/projects/{pid}/progress", headers=self._admin()).json()["items"]}
-        url = f"/api/v1/projects/{pid}/progress/assign-engineer"
-        self.assertEqual(self.client.post(url, headers=self._admin()).status_code, 400)  # el proyecto no tiene ingeniero
-        self.client.patch(f"/api/v1/projects/{pid}/progress/items/{items['Memorias']}", headers=self._admin(), json={"responsible_id": "ing2"})
-        self.client.patch(f"/api/v1/projects/{pid}", headers=self._admin(), json={"assigned_engineer_id": "ing"})
-        r = self.client.post(url, headers=self._admin())
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["assigned"], 5)   # 6 hojas menos la de Memorias, que ya tenía otro responsable
-        resp = dict(self.sql("SELECT name, responsible_id FROM project_progress_items WHERE project_id = :p", p=pid))
-        self.assertEqual(resp["Memorias"], "ing2")
-        self.assertEqual(resp["Planos"], None)
-        self.assertEqual(resp["Cantidades"], "ing")
-        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_history WHERE project_id = :p AND field = 'responsible_id' AND new_value = 'ing'",
-                                  p=pid)[0][0], 5)
-        self.assertEqual(self.client.post(url, headers=self._admin()).json()["assigned"], 0)  # idempotente
-
-    def test_asignar_al_ingeniero_solo_lo_hace_el_administrador(self):
-        for correo in ("ing@example.com", "cliente@example.com"):
-            r = self.client.post("/api/v1/projects/p1/progress/assign-engineer", headers=self.login(correo))
-            self.assertEqual(r.status_code, 403, correo)
 
     def test_los_perfiles_se_enlazan_por_correo_con_la_cuenta_de_ingeniero(self):
         from core.engineer_link import link_projects_to_engineers
@@ -591,7 +526,6 @@ class EngineerAccountTest(PgCase):
         self.assertEqual(r.status_code, 204, r.text)
         self.assertIsNone(self.sql("SELECT assigned_engineer_id FROM projects WHERE id = :p", p=pid)[0][0])
         self.assertEqual(self.sql("SELECT uploaded_by FROM deliverables WHERE id = 'd_del'"), [(None,)])
-        self.assertEqual(self.sql("SELECT count(*) FROM project_progress_items WHERE project_id = :p AND responsible_id IS NOT NULL", p=pid)[0][0], 0)
 
 
 class EngineerOnProjectTest(PgCase):
@@ -666,10 +600,9 @@ class EngineerOnProjectTest(PgCase):
             self.client.patch(f"{base}/items/{item}", headers=h, json={"active": False}),
             self.client.post(f"{base}/items", headers=h, json={"name": "X"}),
             self.client.post(f"{base}/activate", headers=h),
-            self.client.post(f"{base}/assign-engineer", headers=h),
             self.client.get(f"{base}/history", headers=h),
         ]
-        self.assertEqual([r.status_code for r in intentos], [403] * 6)
+        self.assertEqual([r.status_code for r in intentos], [403] * 5)
 
 
 class StageDatesTest(PgCase):
@@ -682,8 +615,7 @@ class StageDatesTest(PgCase):
         self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
         items = self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"]
         ids = {i["name"]: i["id"] for i in items}
-        self.client.patch(f"/api/v1/projects/{pid}/progress/items/{ids['Memorias']}", headers=h,
-                          json={"responsible_id": "ing", "estimated_hours": 10})
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = :p", p=pid)
         return ids, items
 
     def test_los_items_no_exponen_fecha_propia(self):
@@ -707,8 +639,8 @@ class StageDatesTest(PgCase):
         self.assertIn("fecha", falta)
         self.sql("UPDATE projects SET estimated_date = '2030-01-31 00:00+00' WHERE id = 'p_s3'")
         w = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com")).json()
-        falta = next(a["missing"] for a in w["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-152")
-        self.assertNotIn("fecha", falta)
+        # con ingeniero y fecha de entrega ya no le falta nada
+        self.assertNotIn("SD4A-2026-152", [a["project_code"] for a in w["alerts"]["unassigned_projects"]])
 
 
     def test_editar_fechas_y_valor_del_proyecto_no_falla_y_queda_en_la_actividad(self):
@@ -734,71 +666,16 @@ class StageDatesTest(PgCase):
                           "Memorias", "Cantidades"])
 
 
-class ProjectEngineerTicksTest(PgCase):
-    """Los ítems sin responsable son del ingeniero del proyecto: los marca, los ve y cargan su semana."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        from models.user import User
-        from core.security import hash_password
-        from tests.pg_base import PASSWORD
-
-        async def go(s):
-            s.add(User(id="ing2", email="ing2@example.com", name="Otro Ingeniero", password_hash=hash_password(PASSWORD), role="ENGINEER"))
-        cls.with_session(go)
-
-    def _preparar(self, pid, code):
-        """Checklist activado ANTES de asignar el ingeniero: todos los ítems quedan sin responsable."""
-        h = self.login("admin@example.com")
-        self.make_project(pid, code)
-        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
-        self.sql("UPDATE projects SET assigned_engineer_id = 'ing', estimated_date = '2030-01-31 00:00+00' WHERE id = :p", p=pid)
-        return {i["name"]: i["id"] for i in self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"]}
-
-    def _marcar(self, item, correo):
-        return self.client.patch(f"/api/v1/progress/items/{item}/percent", headers=self.login(correo), json={"percent": 100})
-
-    def test_el_ingeniero_del_proyecto_marca_los_items_sin_responsable(self):
-        ids = self._preparar("p_t1", "SD4A-2026-160")
-        self.assertEqual(self._marcar(ids["Memorias"], "ing2@example.com").status_code, 403)
-        self.assertEqual(self._marcar(ids["Memorias"], "ing@example.com").status_code, 200)
-        self.assertEqual(self.sql("SELECT progress_checklist FROM projects WHERE id = 'p_t1'")[0][0], Decimal("20.00"))
-
-    def test_un_item_entregado_a_otro_ingeniero_sigue_siendo_de_ese_otro(self):
-        ids = self._preparar("p_t2", "SD4A-2026-161")
-        self.client.patch(f"/api/v1/projects/p_t2/progress/items/{ids['Memorias']}", headers=self.login("admin@example.com"),
-                          json={"responsible_id": "ing2"})
-        self.assertEqual(self._marcar(ids["Memorias"], "ing@example.com").status_code, 403)
-        self.assertEqual(self._marcar(ids["Memorias"], "ing2@example.com").status_code, 200)
-
-    def test_los_items_sin_responsable_salen_en_mis_items_y_cargan_al_ingeniero_del_proyecto(self):
-        ids = self._preparar("p_t3", "SD4A-2026-162")
-        mios = [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()]
-        self.assertIn(ids["Cantidades"], mios)
-        otros = [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing2@example.com")).json()]
-        self.assertNotIn(ids["Cantidades"], otros)
-        self.client.patch(f"/api/v1/projects/p_t3/progress/items/{ids['Cantidades']}", headers=self.login("admin@example.com"),
-                          json={"estimated_hours": 8})
-        w = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com")).json()
-        eng = next(e for e in w["engineers"] if e["user_id"] == "ing")
-        self.assertGreater(sum(Decimal(str(s["hours"])) for s in eng["weeks"]), 0)
-        falta = [a["missing"] for a in w["alerts"]["unassigned_projects"] if a["project_code"] == "SD4A-2026-162"]
-        self.assertTrue(all("responsable" not in m for m in falta), falta)
-
-
 class EngineerSeesOwnProjectsTest(PgCase):
-    """Un ingeniero ve solo sus proyectos: los asignados, donde es miembro o donde tiene un ítem a su cargo."""
+    """Un ingeniero ve solo sus proyectos: los asignados y aquellos donde es miembro."""
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        for pid, code in (("p_mio", "SD4A-2026-170"), ("p_miembro", "SD4A-2026-171"), ("p_item", "SD4A-2026-172"), ("p_ajeno", "SD4A-2026-173")):
+        for pid, code in (("p_mio", "SD4A-2026-170"), ("p_miembro", "SD4A-2026-171"), ("p_ajeno", "SD4A-2026-173")):
             cls.make_project(pid, code)
         cls.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_mio'")
         cls.sql("INSERT INTO project_members (project_id, user_id) VALUES ('p_miembro', 'ing')")
-        cls.client.post("/api/v1/projects/p_item/progress/activate", headers=cls.login("admin@example.com"))
-        cls.sql("UPDATE project_progress_items SET responsible_id = 'ing' WHERE project_id = 'p_item' AND name = 'Memorias'")
         for aid, pid in (("lm", "p_mio"), ("la", "p_ajeno")):
             cls.sql("INSERT INTO activity_logs (id, project_id, user_id, action, description) VALUES (:a, :p, 'adm', 'PROJECT_UPDATED', 'x')", a=aid, p=pid)
 
@@ -807,7 +684,7 @@ class EngineerSeesOwnProjectsTest(PgCase):
 
     def test_la_lista_trae_solo_sus_proyectos(self):
         ids = {p["id"] for p in self.client.get("/api/v1/projects", headers=self._ing()).json()}
-        self.assertEqual(ids, {"p_mio", "p_miembro", "p_item"})
+        self.assertEqual(ids, {"p_mio", "p_miembro"})
         admin = {p["id"] for p in self.client.get("/api/v1/projects", headers=self.login("admin@example.com")).json()}
         self.assertIn("p_ajeno", admin)
 
@@ -940,13 +817,6 @@ class ChecklistMovesStatusTest(PgCase):
         self._marcar(hojas[0], 0)
         self.assertEqual(self._estado("p_c1x"), "IN_PROGRESS")  # el trabajo ya empezó
 
-    def test_completar_el_checklist_pasa_a_terminado_y_avisa_al_cliente_una_vez(self):
-        hojas = self._preparar("p_c2x", "SD4A-2026-191")
-        avisos = [self._marcar(i).call_count for i in hojas]
-        self.assertEqual(self._estado("p_c2x"), "FINISHED")
-        self.assertEqual(avisos, [0, 0, 0, 0, 0, 1])
-        self.assertEqual(self.sql("SELECT count(*) FROM activity_logs WHERE project_id = 'p_c2x' AND action LIKE 'PROGRESS%'")[0][0], 0)
-
     def test_desmarcar_una_etapa_reabre_el_proyecto(self):
         hojas = self._preparar("p_c3x", "SD4A-2026-192")
         for i in hojas:
@@ -973,6 +843,203 @@ class ChecklistMovesStatusTest(PgCase):
         r = self.client.patch(f"/api/v1/projects/p_c6x/progress/items/{hojas[0]}", headers=self.login("admin@example.com"), json={"percent": 100})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self._estado("p_c6x"), "IN_PROGRESS")
+
+
+class OneEngineerPerProjectTest(PgCase):
+    """El ingeniero asignado responde por todo el proyecto; no hay responsable por ítem."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from models.user import User
+        from core.security import hash_password
+        from tests.pg_base import PASSWORD
+
+        async def go(s):
+            s.add(User(id="ing2", email="ing2@example.com", name="Otro Ingeniero", password_hash=hash_password(PASSWORD), role="ENGINEER"))
+        cls.with_session(go)
+
+    def test_el_checklist_no_expone_responsables_y_la_ruta_de_asignarlos_no_existe(self):
+        h = self.login("admin@example.com")
+        self.client.post("/api/v1/projects/p1/progress/activate", headers=h)
+        items = self.client.get("/api/v1/projects/p1/progress", headers=h).json()["items"]
+        self.assertNotIn("responsible_id", items[0])
+        self.assertIn(self.client.post("/api/v1/projects/p1/progress/assign-engineer", headers=h).status_code, (404, 405))
+
+    def test_un_responsable_antiguo_en_la_base_no_manda_sobre_el_ingeniero_del_proyecto(self):
+        h = self.login("admin@example.com")
+        self.make_project("p_o1", "SD4A-2026-200")
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = 'p_o1'")
+        self.client.post("/api/v1/projects/p_o1/progress/activate", headers=h)
+        self.sql("UPDATE project_progress_items SET responsible_id = 'ing2' WHERE project_id = 'p_o1'")
+        item = self.sql("SELECT id FROM project_progress_items WHERE project_id = 'p_o1' AND name = 'Memorias'")[0][0]
+        url = f"/api/v1/progress/items/{item}/percent"
+        self.assertEqual(self.client.patch(url, headers=self.login("ing2@example.com"), json={"percent": 100}).status_code, 403)
+        mios = [x["item_id"] for x in self.client.get("/api/v1/progress/mine", headers=self.login("ing@example.com")).json()]
+        self.assertIn(item, mios)
+        self.assertEqual(self.client.patch(url, headers=self.login("ing@example.com"), json={"percent": 100}).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/projects/p_o1", headers=self.login("ing2@example.com")).status_code, 403)
+
+
+class ClientNotificationsTest(PgCase):
+    """Al cliente solo se le avisa del avance cuando el checklist queda 100 % completo."""
+
+    def _admin(self):
+        return self.login("admin@example.com")
+
+    def _correos(self, accion):
+        """Ejecuta `accion` y devuelve los nombres de los correos que el sistema intentó enviar."""
+        from unittest import mock
+        with mock.patch("core.email.fire") as fire:
+            r = accion()
+        self.assertLess(r.status_code, 300, r.text)
+        nombres = []
+        for call in fire.call_args_list:
+            coro = call.args[0]
+            nombres.append(coro.cr_code.co_name)
+            coro.close()
+        return nombres
+
+    def _preparar(self, pid, code):
+        self.make_project(pid, code)
+        self.sql("UPDATE projects SET assigned_engineer_id = 'ing' WHERE id = :p", p=pid)
+        h = self._admin()
+        self.client.post(f"/api/v1/projects/{pid}/progress/activate", headers=h)
+        return {i["name"]: i["id"] for i in self.client.get(f"/api/v1/projects/{pid}/progress", headers=h).json()["items"] if i["is_leaf"]}
+
+    def _marcar(self, item, percent=100):
+        h = self.login("ing@example.com")
+        return self._correos(lambda: self.client.patch(f"/api/v1/progress/items/{item}/percent", headers=h, json={"percent": percent}))
+
+    def _cambio(self, pid):
+        h = self._admin()
+        return self._correos(lambda: self.client.post(f"/api/v1/projects/{pid}/changes", headers=h,
+                                                      json={"description": "Se agregó un piso", "responsible": "CLIENT", "amount": 100000}))
+
+    def test_editar_el_proyecto_cambiar_el_estado_a_mano_o_registrar_un_cambio_no_envia_correo(self):
+        self.make_project("p_n1", "SD4A-2026-210")
+        h = self._admin()
+        url = "/api/v1/projects/p_n1"
+        self.assertEqual(self._correos(lambda: self.client.patch(url, headers=h, json={"estimated_date": "2026-12-30T00:00:00Z", "total_value": 1500000})), [])
+        self.assertEqual(self._correos(lambda: self.client.patch(url, headers=h, json={"status": "FINISHED"})), [])
+        self.assertEqual(self._correos(lambda: self.client.patch(url, headers=h, json={"status": "IN_PROGRESS"})), [])
+        self.assertEqual(self._cambio("p_n1"), [])
+
+    def test_solo_la_ultima_etapa_avisa_y_no_se_repite(self):
+        ids = list(self._preparar("p_n2", "SD4A-2026-211").values())
+        enviados = [self._marcar(i) for i in ids]
+        self.assertEqual(enviados, [[]] * 5 + [["send_project_completed"]])
+        self.assertEqual(self.sql("SELECT status FROM projects WHERE id = 'p_n2'")[0][0], "FINISHED")
+        self.assertEqual(self._marcar(ids[-1], 0), [])
+        self.assertEqual(self._marcar(ids[-1]), [])  # marcar y desmarcar no vuelve a escribirle
+
+    def test_tras_un_cambio_nuevo_completar_otra_vez_vuelve_a_avisar(self):
+        ids = list(self._preparar("p_n3", "SD4A-2026-212").values())
+        for i in ids:
+            self._marcar(i)
+        self._cambio("p_n3")
+        self._marcar(ids[0], 0)
+        self.assertEqual(self._marcar(ids[0]), ["send_project_completed"])
+
+    def test_completar_un_checklist_de_un_proyecto_terminado_a_mano_tambien_avisa(self):
+        ids = list(self._preparar("p_n4", "SD4A-2026-213").values())
+        self.sql("UPDATE projects SET status = 'FINISHED' WHERE id = 'p_n4'")
+        enviados = [self._marcar(i) for i in ids]
+        self.assertEqual(enviados[-1], ["send_project_completed"])
+
+    def test_desactivar_la_ultima_etapa_pendiente_tambien_termina_el_proyecto(self):
+        ids = self._preparar("p_n5", "SD4A-2026-214")
+        for nombre, i in ids.items():
+            if nombre != "Cantidades":
+                self._marcar(i)
+        h = self._admin()
+        enviados = self._correos(lambda: self.client.patch(f"/api/v1/projects/p_n5/progress/items/{ids['Cantidades']}",
+                                                           headers=h, json={"active": False}))
+        self.assertEqual(enviados, ["send_project_completed"])
+        self.assertEqual(self.sql("SELECT status FROM projects WHERE id = 'p_n5'")[0][0], "FINISHED")
+
+
+class FullFlowTest(PgCase):
+    """Recorrido completo: administrador, ingeniero y cliente, de la creación a la entrega."""
+
+    def test_flujo_completo(self):
+        from unittest import mock
+        from datetime import date, timedelta
+        c = self.client
+        admin = self.login("admin@example.com")
+        correos = []
+
+        def anotar(coro, *a, **k):
+            correos.append(coro.cr_code.co_name)
+            coro.close()
+
+        with mock.patch("core.email.fire", side_effect=anotar):
+            # 1. el administrador crea las cuentas del ingeniero y del cliente
+            ing = c.post("/api/v1/users", headers=admin, json={"name": "Ana Ingeniera", "email": "ana@example.com",
+                                                              "password": "Clave-segura-1", "role": "ENGINEER"})
+            cli = c.post("/api/v1/users", headers=admin, json={"name": "Carlos Cliente", "email": "carlos@example.com",
+                                                              "password": "Clave-segura-1", "role": "CLIENT"})
+            self.assertEqual((ing.status_code, cli.status_code), (201, 201), ing.text + cli.text)
+            lunes = date.today() - timedelta(days=date.today().weekday()) + timedelta(days=7)
+            # 2. crea el proyecto con ingeniero y fechas
+            p = c.post("/api/v1/projects", headers=admin, json={
+                "name": "Edificio de prueba", "client_id": cli.json()["id"], "total_value": 2000000, "advance_percent": 40,
+                "assigned_engineer_id": ing.json()["id"], "start_date": f"{lunes}T00:00:00Z",
+                "estimated_date": f"{lunes + timedelta(days=4)}T00:00:00Z"})
+            self.assertEqual(p.status_code, 201, p.text)
+            pid = p.json()["id"]
+            self.assertEqual((p.json()["status"], p.json()["progress"]), ("PENDING_ADVANCE", 0))
+            # 3. la carga del ingeniero se llena sola: 40 h esa semana
+            carga = c.get("/api/v1/progress/workload", headers=admin).json()
+            eng = next(e for e in carga["engineers"] if e["user_id"] == ing.json()["id"])
+            semana = next(w for w in eng["weeks"] if w["week_start"] == lunes.isoformat())
+            self.assertEqual(Decimal(str(semana["hours"])), Decimal("40"))
+
+            def entrar(email):
+                r = c.post("/api/v1/auth/login", json={"email": email, "password": "Clave-segura-1"})
+                self.assertEqual(r.status_code, 200, r.text)
+                return {"Authorization": "Bearer " + r.json()["access_token"]}
+
+            h_ing, h_cli = entrar("ana@example.com"), entrar("carlos@example.com")
+            # 4. el ingeniero ve solo su proyecto, consulta el checklist y marca la primera etapa
+            self.assertEqual([x["id"] for x in c.get("/api/v1/projects", headers=h_ing).json()], [pid])
+            self.assertEqual(c.get(f"/api/v1/projects/{pid}/progress", headers=h_ing).status_code, 200)
+            mios = c.get("/api/v1/progress/mine", headers=h_ing).json()
+            self.assertEqual(len(mios), 6)
+            correos.clear()
+            r = c.patch(f"/api/v1/progress/items/{mios[0]['item_id']}/percent", headers=h_ing, json={"percent": 100})
+            self.assertEqual(r.status_code, 200, r.text)
+            visto = c.get(f"/api/v1/projects/{pid}", headers=h_cli).json()
+            self.assertEqual((visto["status"], visto["progress"]), ("IN_PROGRESS", 25))
+            # 5. el ingeniero registra un cambio a cargo del cliente: suma al valor, sin correo
+            r = c.post(f"/api/v1/projects/{pid}/changes", headers=h_ing,
+                       json={"description": "Se agregó una escalera", "responsible": "CLIENT", "amount": 500000})
+            self.assertEqual(r.status_code, 201, r.text)
+            visto = c.get(f"/api/v1/projects/{pid}", headers=h_cli).json()
+            self.assertEqual(Decimal(visto["total_value"]), Decimal("2500000"))
+            self.assertEqual(len(c.get(f"/api/v1/projects/{pid}/changes", headers=h_cli).json()), 1)
+            self.assertEqual(correos, [])
+            # 6. el cliente no ve el checklist ni la carga
+            for url in (f"/api/v1/projects/{pid}/progress", "/api/v1/progress/mine", "/api/v1/progress/workload"):
+                self.assertEqual(c.get(url, headers=h_cli).status_code, 403, url)
+            # 7. el ingeniero completa: Terminado y un único aviso al cliente
+            for it in mios[1:]:
+                c.patch(f"/api/v1/progress/items/{it['item_id']}/percent", headers=h_ing, json={"percent": 100})
+            self.assertEqual(correos, ["send_project_completed"])
+            visto = c.get(f"/api/v1/projects/{pid}", headers=h_cli).json()
+            self.assertEqual((visto["status"], visto["progress"], visto["fully_paid"]), ("FINISHED", 100, False))
+            carga = c.get("/api/v1/progress/workload", headers=admin).json()
+            eng = next(e for e in carga["engineers"] if e["user_id"] == ing.json()["id"])
+            self.assertEqual(sum(Decimal(str(w["hours"])) for w in eng["weeks"]), Decimal("0"))
+            # 8. el cliente paga y el administrador confirma: Pago total y Entregado
+            pago = c.post("/api/v1/payments", headers=admin, json={"project_id": pid, "type": "FINAL", "amount": 2500000})
+            self.assertEqual(pago.status_code, 201, pago.text)
+            r = c.post(f"/api/v1/payments/{pago.json()['id']}/confirm", headers=admin)
+            self.assertEqual(r.status_code, 200, r.text)
+            visto = c.get(f"/api/v1/projects/{pid}", headers=h_cli).json()
+            self.assertEqual((visto["status"], visto["fully_paid"]), ("DELIVERED", True))
+            for url in (f"/api/v1/files/project/{pid}", f"/api/v1/deliverables/project/{pid}", f"/api/v1/payments/project/{pid}"):
+                self.assertEqual(c.get(url, headers=h_cli).status_code, 200, url)
 
 
 if __name__ == "__main__":

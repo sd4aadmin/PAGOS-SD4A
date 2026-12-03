@@ -86,6 +86,7 @@ async def lifespan(app: FastAPI):
         ))
         # Avance ponderado: plantilla, checklist por proyecto, historial y capacidad por ingeniero
         await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS progress_checklist NUMERIC(5,2)"))
+        await conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS completion_notified_at TIMESTAMP"))
         await conn.execute(text("""
             CREATE TABLE IF NOT EXISTS progress_template_items (
                 id VARCHAR PRIMARY KEY,

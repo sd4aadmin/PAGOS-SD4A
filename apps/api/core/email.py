@@ -224,90 +224,20 @@ async def send_project_created(
     await send_email(to, f"SD4A — Proyecto {project_code} creado", _base(f"Proyecto {project_code}", body))
 
 
-async def send_status_changed(
+async def send_project_completed(
     to: str, client_name: str, project_name: str, project_code: str,
-    old_status: str, new_status: str, app_url: str, project_id: str,
+    pending: str | None, app_url: str, project_id: str,
 ) -> None:
-    status_map = {
-        "PENDING_ADVANCE": "Anticipo", "IN_PROGRESS": "En curso",
-        "IN_REVIEW": "En curso", "FINISHED": "Terminado",
-        "PENDING_FINAL": "Terminado", "PAID": "Entregado", "DELIVERED": "Entregado",
-    }
-    new_label = status_map.get(new_status, new_status)
-    old_label = status_map.get(old_status, old_status)
+    """Único aviso de avance que recibe el cliente: el checklist quedó completo."""
+    saldo = (f"Queda un saldo pendiente de <strong>{_esc(pending)}</strong>; las descargas se habilitan al pagarlo."
+             if pending else "El valor está pagado por completo.")
     body = (
-        _h1(f"Actualización de estado: {project_code}")
-        + _p_raw(f"Hola {_esc(client_name)}, el estado de tu proyecto <strong>{_esc(project_name)}</strong> ha cambiado.")
-        + _table(_info_row("Antes", old_label), _info_row_raw("Ahora", _badge(new_label)))
+        _h1(f"Tu proyecto {project_code} está completo")
+        + _p_raw(f"Hola {_esc(client_name)}, el trabajo de <strong>{_esc(project_name)}</strong> llegó al 100 %.")
+        + _p_raw(saldo)
         + _btn("Ver proyecto", f"{app_url}/dashboard/projects/{project_id}")
     )
-    await send_email(to, f"SD4A — {project_code} ahora está: {new_label}", _base("Estado del proyecto", body))
-
-
-async def send_project_updated(
-    to: str, client_name: str, project_name: str, project_code: str,
-    changes: dict, app_url: str, project_id: str,
-) -> None:
-    field_labels = {
-        "progress": "Progreso", "status": "Estado", "name": "Nombre",
-        "description": "Descripción", "start_date": "Fecha de inicio", "estimated_date": "Fecha estimada",
-        "total_value": "Valor total", "advance_percent": "% Anticipo",
-        "engineer_profile_name": "Ingeniero asignado",
-    }
-    # Internal ID fields — never shown to clients
-    skip_fields = {"engineer_profile_id", "assigned_engineer_id", "drive_folder_id", "client_id"}
-    status_map = {
-        "PENDING_ADVANCE": "Anticipo", "IN_PROGRESS": "En curso",
-        "IN_REVIEW": "En curso", "FINISHED": "Terminado",
-        "PENDING_FINAL": "Terminado", "PAID": "Entregado", "DELIVERED": "Entregado",
-    }
-    rows = ""
-    for key, val in changes.items():
-        if key in skip_fields:
-            continue
-        label = field_labels.get(key, key)
-        if key == "status":
-            rows += _info_row_raw(label, _badge(status_map.get(str(val), str(val))))
-            continue
-        elif key == "progress":
-            val = f"{val}%"
-        elif key == "total_value":
-            val = f"${float(val):,.0f} COP"
-        elif key in ("start_date", "estimated_date") and hasattr(val, "strftime"):
-            val = val.strftime("%d/%m/%Y")
-        rows += _info_row(label, str(val))
-    body = (
-        _h1(f"Actualización en tu proyecto: {project_code}")
-        + _p_raw(f"Hola {_esc(client_name)}, tu proyecto <strong>{_esc(project_name)}</strong> ha sido actualizado.")
-        + _table(rows)
-        + _btn("Ver proyecto", f"{app_url}/dashboard/projects/{project_id}")
-    )
-    await send_email(to, f"SD4A — Actualización en {project_code}", _base("Proyecto actualizado", body))
-
-
-async def send_project_change(
-    to: str, client_name: str, project_name: str, project_code: str,
-    description: str, charged: bool, amount: str, new_total: str,
-    app_url: str, project_id: str,
-) -> None:
-    if charged:
-        resumen = _info_row("Valor del cambio", f"+{amount}") + _info_row("Nuevo valor del proyecto", new_total)
-        nota = _p("Este cambio fue acordado previamente con nosotros y su valor se suma al valor total del proyecto.")
-    else:
-        resumen = _info_row_raw("Costo", _badge("Sin costo para ti", "#d1fae5", "#065f46"))
-        nota = _p("Este ajuste corresponde a SD4A, por lo que no genera ningún cobro adicional.")
-    body = (
-        _h1("Cambio registrado en tu proyecto")
-        + _p_raw(f"Hola {_esc(client_name)}, registramos un cambio en el proyecto <strong>{_esc(project_name)}</strong>.")
-        + _table(
-            _info_row("Proyecto", f"{project_code} — {project_name}"),
-            _info_row("Cambio", description),
-            resumen,
-        )
-        + nota
-        + _btn("Ver proyecto", f"{app_url}/dashboard/projects/{project_id}")
-    )
-    await send_email(to, f"SD4A — Cambio registrado en {project_code}", _base("Cambio registrado", body))
+    await send_email(to, f"SD4A — {project_code} completado al 100 %", _base("Proyecto completado", body))
 
 
 async def send_payment_confirmed(
@@ -345,23 +275,6 @@ async def send_welcome_client(
         + _p_raw('<small style="color:#94a3b8;">Si no solicitaste esta cuenta, ignora este mensaje.</small>')
     )
     await send_email(to, "SD4A — Bienvenido a tu portal de proyectos", _base("Bienvenido a SD4A", body))
-
-
-async def send_deliverable_uploaded(
-    to: str, client_name: str, project_name: str, project_code: str,
-    file_name: str, app_url: str, project_id: str,
-) -> None:
-    body = (
-        _h1("Nuevo entregable disponible")
-        + _p_raw(f"Hola {_esc(client_name)}, hay un nuevo archivo disponible en tu proyecto <strong>{_esc(project_name)}</strong>.")
-        + _table(
-            _info_row("Proyecto", f"{project_code} — {project_name}"),
-            _info_row("Archivo", file_name),
-        )
-        + _p("Ingresa al portal para ver y descargar el archivo.")
-        + _btn("Ver proyecto", f"{app_url}/dashboard/projects/{project_id}")
-    )
-    await send_email(to, f"SD4A — Nuevo entregable en {project_code}", _base("Nuevo entregable", body))
 
 
 async def send_payment_link(

@@ -2,7 +2,7 @@
 
 Las registra un ADMIN o el ingeniero asignado al proyecto (eliminarlas, solo el ADMIN). Si el responsable es el
 cliente, el valor del cambio se suma al valor del proyecto; si es SD4A, se registra
-sin costo. El cliente ve los cambios de su proyecto y recibe un correo al registrarse.
+sin costo. El cliente ve los cambios de su proyecto (no se le envía correo).
 """
 import uuid
 from decimal import Decimal
@@ -21,8 +21,6 @@ from core.audit import log_action
 from core.permissions import ensure_admin_or_project_engineer
 from core.project_access import ensure_engineer_access
 from core.project_status import refresh_project_status, confirmed_paid_total
-from core.config import settings
-import core.email as mailer
 
 router = APIRouter(prefix="/projects/{project_id}/changes", tags=["changes"])
 
@@ -100,6 +98,7 @@ async def create_change(
         created_by=current_user.id,
     )
     db.add(change)
+    proj.completion_notified_at = None  # hay trabajo nuevo: al volver a completar se avisa otra vez
     await refresh_project_status(db, proj)  # el nuevo valor puede dejar saldo pendiente (Entregado → Terminado)
 
     cobro = f"+{_cop(body.amount)}" if body.amount > 0 else "sin cobro (responsabilidad de SD4A)"
@@ -111,21 +110,6 @@ async def create_change(
     )
     await db.commit()
     await db.refresh(change)
-
-    client = (await db.execute(select(User).where(User.id == proj.client_id))).scalar_one_or_none()
-    if client:
-        mailer.fire(mailer.send_project_change(
-            to=client.email,
-            client_name=client.name,
-            project_name=proj.name,
-            project_code=proj.code,
-            description=change.description,
-            charged=body.responsible == ChangeResponsible.CLIENT,
-            amount=_cop(body.amount),
-            new_total=_cop(Decimal(str(proj.total_value))),
-            app_url=settings.APP_URL,
-            project_id=proj.id,
-        ))
 
     return _out(change, current_user.name)
 

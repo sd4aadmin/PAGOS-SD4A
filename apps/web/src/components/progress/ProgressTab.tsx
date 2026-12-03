@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight, ListChecks, Loader2 } from "lucide-react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
 import { formatDate } from "@/lib/utils";
-import type { Checklist, ChecklistHistoryEntry, EngineerOption, ProjectStatus } from "@/types/project";
+import type { Checklist, ChecklistHistoryEntry, ProjectStatus } from "@/types/project";
 import { ProgressTree, type ItemPatch } from "@/components/progress/ProgressTree";
 import { ActivateProgressModal } from "@/components/progress/ActivateProgressModal";
 
@@ -37,20 +37,17 @@ function withPercent(data: Checklist, itemId: string, percent: number): Checklis
 
 /** Pestaña "Avance" del proyecto (solo administrador): árbol del checklist, total e historial. */
 export function ProgressTab({
-  projectId, projectCode, status, engineerName, readOnly = false, userId, onChanged,
+  projectId, projectCode, status, readOnly = false, onChanged,
 }: {
-  projectId: string; projectCode: string; status: ProjectStatus; engineerName?: string | null;
-  /** Ingeniero asignado: consulta el checklist sin cambiar valores; solo actualiza el % de sus ítems. */
-  readOnly?: boolean; userId?: string; onChanged: () => void;
+  projectId: string; projectCode: string; status: ProjectStatus;
+  /** Ingeniero asignado: marca las etapas como hechas, sin cambiar los valores del checklist. */
+  readOnly?: boolean; onChanged: () => void;
 }) {
   const [data, setData] = useState<Checklist | null>(null);
-  const [engineers, setEngineers] = useState<EngineerOption[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [showActivate, setShowActivate] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<ChecklistHistoryEntry[] | null>(null);
-  const [assignMsg, setAssignMsg] = useState<string | null>(null);
-  const [assigning, setAssigning] = useState(false);
 
   // marcas en vuelo: mientras haya alguna, una respuesta vieja no debe pisar lo que ya se ve marcado
   const pending = useRef(0);
@@ -76,13 +73,6 @@ export function ProgressTab({
   }, [projectId]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    if (readOnly) return; // la lista de cuentas es solo del administrador
-    proxyFetch("/users?role=ENGINEER&is_active=true&limit=200")
-      .then((r) => r.json())
-      .then((d) => setEngineers((d.items ?? d).map((u: { id: string; name: string }) => ({ id: u.id, name: u.name }))))
-      .catch(() => {});
-  }, [readOnly]);
   useEffect(() => { if (showHistory) loadHistory(); }, [showHistory, loadHistory, data]);
 
   // Cada escritura devuelve el mensaje del servidor (o null) y refresca el árbol y el proyecto
@@ -97,23 +87,6 @@ export function ProgressTab({
       return null;
     } catch {
       return NETWORK_ERROR_MESSAGE;
-    }
-  }
-
-  async function assignEngineer() {
-    setAssigning(true);
-    setAssignMsg(null);
-    try {
-      const res = await proxyFetch(`/projects/${projectId}/progress/assign-engineer`, { method: "POST" });
-      if (!res.ok) { setAssignMsg(await apiErrorMessage(res, "No se pudo asignar.")); return; }
-      const { assigned } = await res.json();
-      setAssignMsg(assigned === 0 ? "Todos los ítems ya tienen responsable." : `${assigned} ${assigned === 1 ? "ítem asignado" : "ítems asignados"} a ${engineerName}.`);
-      await load();
-      onChanged();
-    } catch {
-      setAssignMsg(NETWORK_ERROR_MESSAGE);
-    } finally {
-      setAssigning(false);
     }
   }
 
@@ -138,12 +111,6 @@ export function ProgressTab({
     }
     return problem;
   }
-
-  // Sin acceso a la lista de cuentas, los nombres de responsables salen del propio checklist
-  const shownEngineers = readOnly
-    ? [...new Map((data?.items ?? []).filter((i) => i.responsible_id)
-        .map((i) => [i.responsible_id!, { id: i.responsible_id!, name: i.responsible_name ?? "Ingeniero" }])).values()]
-    : engineers;
 
   const canActivate = status === "PENDING_ADVANCE" || status === "IN_PROGRESS";
   const total = data?.total === null || data?.total === undefined ? null : Number(data.total);
@@ -192,28 +159,14 @@ export function ProgressTab({
         <>
           {readOnly && (
             <p className="text-xs text-muted-foreground">
-              Los pesos y responsables los define el administrador. Tú marcas como hecho lo que vayas terminando (menos los ítems a cargo de otro ingeniero).
+              Marca como hecho lo que vayas terminando. Los pesos los define el administrador.
             </p>
-          )}
-          {engineerName && !readOnly && (
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <button
-                onClick={assignEngineer} disabled={assigning}
-                className="px-3 py-1.5 rounded-lg border border-border font-semibold text-foreground hover:bg-muted disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {assigning && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                Asignar a {engineerName} los ítems sin responsable
-              </button>
-              {assignMsg && <span role="status" className="text-muted-foreground">{assignMsg}</span>}
-            </div>
           )}
           <ProgressTree
             items={data.items}
-            engineers={shownEngineers}
             weightsOk={data.weights_ok}
-            readOnlyFields={readOnly ? ["weight", "responsible_id"] : []}
+            readOnlyFields={readOnly ? ["weight"] : []}
             hiddenFields={["estimated_hours"]}
-            canEditPercent={readOnly ? (i) => !i.responsible_id || i.responsible_id === userId : undefined}
             onChange={(id: string, p: ItemPatch) =>
               p.percent !== undefined ? tick(id, p.percent) : write(`/items/${id}`, "PATCH", p, "No se pudo guardar el cambio.")}
             onSaveWeights={(parentId, weights) => write("/weights", "PUT", { parent_id: parentId, weights }, "No se pudieron guardar los pesos.")}

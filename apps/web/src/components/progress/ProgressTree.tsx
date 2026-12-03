@@ -2,13 +2,12 @@
 
 import { useMemo, useState } from "react";
 import { AlertTriangle, EyeOff, Eye, Loader2, Plus } from "lucide-react";
-import type { ChecklistItem, EngineerOption } from "@/types/project";
+import type { ChecklistItem } from "@/types/project";
 
-export type ItemField = "weight" | "responsible_id" | "estimated_hours" | "percent";
+export type ItemField = "weight" | "estimated_hours" | "percent";
 
 export interface ItemPatch {
   name?: string;
-  responsible_id?: string | null;
   estimated_hours?: number | null;
   active?: boolean;
   percent?: number;
@@ -16,14 +15,11 @@ export interface ItemPatch {
 
 interface Props {
   items: ChecklistItem[];
-  engineers: EngineerOption[];
   weightsOk: Record<string, boolean>;
   /** Campos que se muestran pero no se pueden editar (p. ej. el ingeniero ve fecha y horas). */
   readOnlyFields?: ItemField[];
   /** Campos que no existen en este árbol (la plantilla no tiene responsable, horas, fecha ni %). */
   hiddenFields?: ItemField[];
-  /** Permite limitar el % a ciertos ítems (el ingeniero solo edita los suyos). */
-  canEditPercent?: (item: ChecklistItem) => boolean;
   /** El nombre se edita en la fila (plantilla). */
   renamable?: boolean;
   /** Devuelven un mensaje de error del servidor, o null si salió bien. */
@@ -36,7 +32,7 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 export function ProgressTree({
-  items, engineers, weightsOk, readOnlyFields = [], hiddenFields = [], renamable = false, canEditPercent, onChange, onSaveWeights, onAdd,
+  items, weightsOk, readOnlyFields = [], hiddenFields = [], renamable = false, onChange, onSaveWeights, onAdd,
 }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [levelError, setLevelError] = useState<Record<string, string>>({});
@@ -121,21 +117,6 @@ export function ProgressTree({
             />
           </label>
 
-          {shown("responsible_id") && (
-            <label className="text-xs text-muted-foreground">
-              <span className="block">Responsable</span>
-              <select
-                aria-label={`Responsable de ${item.name}`} value={item.responsible_id ?? ""}
-                disabled={!editable("responsible_id") || !item.active || !leaf}
-                onChange={(e) => patch(item, { responsible_id: e.target.value || null })}
-                className="w-36 px-2 py-1.5 border border-border rounded-lg text-sm bg-background text-foreground disabled:opacity-60"
-              >
-                <option value="">Sin asignar</option>
-                {engineers.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-              </select>
-            </label>
-          )}
-
           {shown("estimated_hours") && (
             <label className="text-xs text-muted-foreground">
               <span className="block">Horas est.</span>
@@ -157,7 +138,7 @@ export function ProgressTree({
               <input
                 type="checkbox" aria-label={`Marcar ${item.name} como hecho`}
                 checked={pct >= 100}
-                disabled={!editable("percent") || (canEditPercent ? !canEditPercent(item) : false)}
+                disabled={!editable("percent")}
                 onChange={(e) => patch(item, { percent: e.target.checked ? 100 : 0 })}
                 className="w-5 h-5 rounded accent-[#0A7881] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
               />

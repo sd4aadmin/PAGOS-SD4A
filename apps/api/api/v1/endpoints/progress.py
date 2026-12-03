@@ -24,8 +24,8 @@ from schemas.progress import (
     CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate,
 )
 from core.progress_calc import Node, compute, is_leaf
-from core.progress_service import copy_template_to_project, recalc_project, log_change, project_engineer_id
-from core.project_status import canonical_status, status_from_checklist, refresh_project_status
+from core.progress_service import copy_template_to_project, recalc_project, log_change
+from core.project_status import canonical_status, status_from_checklist, refresh_project_status, confirmed_paid_total
 from core.audit import log_action
 from core.config import settings
 import core.email as mailer
@@ -125,29 +125,33 @@ async def put_template_weights(body: WeightsUpdate, db: AsyncSession = Depends(g
 
 # ─── ESTADO DEL PROYECTO SEGÚN EL CHECKLIST ───────────────────────────────────
 
-async def _recalc_and_sync_status(db: AsyncSession, project: Project, ticked: bool, user: User) -> str | None:
-    """Recalcula el avance y mueve el estado. Devuelve el estado anterior si el proyecto acaba de quedar terminado."""
+async def _recalc_and_sync_status(db: AsyncSession, project: Project, ticked: bool, user: User) -> bool:
+    """Recalcula el avance y mueve el estado. Devuelve True si hay que avisar al cliente de que quedó completo."""
     previous_total = project.progress_checklist
     before = canonical_status(project.status)
     await recalc_project(db, project.id)
-    project.status = status_from_checklist(project.status, previous_total, project.progress_checklist, ticked)
+    total = project.progress_checklist
+    project.status = status_from_checklist(project.status, previous_total, total, ticked)
     await refresh_project_status(db, project)  # Terminado y pagado por completo → Entregado
     after = canonical_status(project.status)
-    if after == before:
-        return None
-    # sin detalle del checklist: este registro sí lo puede ver el cliente
-    await log_action(db, "PROJECT_STATUS_CHANGED", f"Proyecto {project.code}: cambio de estado",
-                     user_id=user.id, project_id=project.id, metadata={"from": before, "to": after})
-    finished = ("FINISHED", "DELIVERED")
-    return before if after in finished and before not in finished else None
+    if after != before:
+        # sin detalle del checklist: este registro sí lo puede ver el cliente
+        await log_action(db, "PROJECT_STATUS_CHANGED", f"Proyecto {project.code}: cambio de estado",
+                         user_id=user.id, project_id=project.id, metadata={"from": before, "to": after})
+    just_completed = total is not None and total >= 100 and (previous_total is None or previous_total < 100)
+    if just_completed and project.completion_notified_at is None:
+        project.completion_notified_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        return True
+    return False
 
 
-async def _notify_finished(db: AsyncSession, project: Project, old_status: str) -> None:
+async def _notify_completed(db: AsyncSession, project: Project) -> None:
     client = (await db.execute(select(User).where(User.id == project.client_id))).scalar_one_or_none()
     if client:
-        mailer.fire(mailer.send_status_changed(
+        pending = Decimal(str(project.total_value)) - await confirmed_paid_total(db, project.id)
+        mailer.fire(mailer.send_project_completed(
             to=client.email, client_name=client.name, project_name=project.name, project_code=project.code,
-            old_status=old_status, new_status=canonical_status(project.status),
+            pending=f"${float(pending):,.0f} COP" if pending > 0 else None,
             app_url=settings.APP_URL, project_id=project.id,
         ))
 
@@ -174,14 +178,9 @@ async def _checklist_out(db: AsyncSession, project_id: str) -> ChecklistOut:
     items = await _project_items(db, project_id)
     nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
     result = compute(nodes)
-    ids = {i.responsible_id for i in items if i.responsible_id}
-    names = {}
-    if ids:
-        names = dict((await db.execute(select(User.id, User.name).where(User.id.in_(ids)))).all())
     out = [
         ItemOut(
             id=i.id, parent_id=i.parent_id, name=i.name, weight=i.weight, sort_order=i.sort_order, active=i.active,
-            responsible_id=i.responsible_id, responsible_name=names.get(i.responsible_id),
             estimated_hours=i.estimated_hours,
             percent=result.percents.get(i.id, Decimal(i.percent)), is_leaf=is_leaf(i.id, nodes),
         )
@@ -205,28 +204,6 @@ async def activate_progress(project_id: str, db: AsyncSession = Depends(get_db),
     await recalc_project(db, project_id)
     await db.commit()
     return await _checklist_out(db, project_id)
-
-
-@router.post("/projects/{project_id}/progress/assign-engineer")
-async def assign_project_engineer(project_id: str, db: AsyncSession = Depends(get_db), user: User = ADMIN):
-    """Pone al ingeniero del proyecto como responsable de los ítems hoja activos que no tienen responsable."""
-    await _project_locked(db, project_id)
-    engineer_id = await project_engineer_id(db, project_id)
-    if engineer_id is None:
-        raise HTTPException(status_code=400, detail="El proyecto no tiene un ingeniero asignado con cuenta activa")
-    items = await _project_items(db, project_id)
-    nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
-    active_ids = {i.id for i in items if i.active}
-    assigned = 0
-    for item in items:
-        live = item.active and (item.parent_id is None or item.parent_id in active_ids)
-        if live and item.responsible_id is None and is_leaf(item.id, nodes):
-            await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id,
-                             field="responsible_id", old=None, new=engineer_id)
-            item.responsible_id = engineer_id
-            assigned += 1
-    await db.commit()
-    return {"assigned": assigned}
 
 
 @router.get("/projects/{project_id}/progress", response_model=ChecklistOut)
@@ -276,10 +253,6 @@ async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
         nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
         if not is_leaf(item.id, nodes):
             raise HTTPException(status_code=400, detail="El avance de una fase con subfases se calcula solo; edita sus subfases")
-    if "responsible_id" in sent and body.responsible_id is not None:
-        engineer = (await db.execute(select(User).where(User.id == body.responsible_id))).scalar_one_or_none()
-        if engineer is None or engineer.role != Role.ENGINEER or not engineer.is_active:
-            raise HTTPException(status_code=400, detail="El responsable debe ser un ingeniero activo")
 
     changes = []  # (campo, antes, después)
     def apply(field: str, attr: str, new):
@@ -290,8 +263,6 @@ async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
 
     if body.name is not None:
         apply("name", "name", body.name.strip())
-    if "responsible_id" in sent:
-        apply("responsible_id", "responsible_id", body.responsible_id)
     if "estimated_hours" in sent:
         apply("estimated_hours", "estimated_hours", body.estimated_hours)
     if body.active is not None:
@@ -302,14 +273,15 @@ async def patch_progress_item(project_id: str, item_id: str, body: ItemPatch,
     for field, old, new in changes:
         await log_change(db, project_id=project_id, item_id=item.id, user_id=user.id, field=field,
                          old=None if old is None else _fmt(old), new=None if new is None else _fmt(new))
-    finished_from = None
-    if any(field == "percent" for field, _old, _new in changes):
-        finished_from = await _recalc_and_sync_status(db, project, item.percent > 0, user)
+    notify = False
+    if any(field in ("percent", "active") for field, _old, _new in changes):
+        ticked = any(field == "percent" for field, _old, _new in changes) and item.percent > 0
+        notify = await _recalc_and_sync_status(db, project, ticked, user)
     else:
         await recalc_project(db, project_id)
     await db.commit()
-    if finished_from:
-        await _notify_finished(db, project, finished_from)
+    if notify:
+        await _notify_completed(db, project)
     out = await _checklist_out(db, project_id)
     return next(i for i in out.items if i.id == item_id)
 
@@ -398,11 +370,6 @@ async def _live_leaf_rows(db: AsyncSession):
     return out
 
 
-def _owner(item: ProjectProgressItem, project: Project) -> str | None:
-    """Quién responde por el ítem: su responsable o, si no tiene, el ingeniero del proyecto."""
-    return item.responsible_id or project.assigned_engineer_id
-
-
 def _pending(item: ProjectProgressItem) -> Decimal:
     if item.estimated_hours is None or item.percent >= 100:
         return Decimal("0")
@@ -414,7 +381,7 @@ async def my_items(db: AsyncSession = Depends(get_db), user: User = Depends(requ
     today = _bogota_today()
     out = []
     for i, p, path in await _live_leaf_rows(db):
-        if _owner(i, p) != user.id:
+        if p.assigned_engineer_id != user.id:
             continue
         start, end = _calendar_date(p.start_date), _calendar_date(p.estimated_date)
         out.append(MineItemOut(
@@ -434,23 +401,22 @@ async def set_item_percent(item_id: str, body: PercentUpdate, db: AsyncSession =
     project = await _project_locked(db, found)
     items = await _project_items(db, found)
     item = next(i for i in items if i.id == item_id)
-    # sin responsable propio, el ítem es del ingeniero del proyecto
-    if user.role == Role.ENGINEER and _owner(item, project) != user.id:
-        raise HTTPException(status_code=403, detail="Este ítem no está asignado a ti")
+    if user.role == Role.ENGINEER and project.assigned_engineer_id != user.id:
+        raise HTTPException(status_code=403, detail="Este proyecto no está asignado a ti")
     nodes = [Node(i.id, i.parent_id, Decimal(i.weight), i.percent, i.active) for i in items]
     parent = next((i for i in items if i.id == item.parent_id), None)
     if not item.active or (parent is not None and not parent.active) or not is_leaf(item.id, nodes):
         raise HTTPException(status_code=400, detail="Solo se actualiza el avance de ítems activos sin subfases")
-    finished_from = None
+    notify = False
     if item.percent != body.percent:
         await log_change(db, project_id=found, item_id=item.id, user_id=user.id, field="percent",
                          old=item.percent, new=body.percent)
         item.percent = body.percent
-        finished_from = await _recalc_and_sync_status(db, project, body.percent > 0, user)
+        notify = await _recalc_and_sync_status(db, project, body.percent > 0, user)
     total = project.progress_checklist
     await db.commit()
-    if finished_from:
-        await _notify_finished(db, project, finished_from)
+    if notify:
+        await _notify_completed(db, project)
     return PercentOut(item_id=item_id, percent=body.percent, project_total=total)
 
 
@@ -475,7 +441,7 @@ async def _work_projects(db: AsyncSession, active_ids: set[str]) -> list[WorkPro
 
     for i, p, _path in await _live_leaf_rows(db):
         if i.percent < 100:
-            add(p.id, _owner(i, p))
+            add(p.id, p.assigned_engineer_id)
     for p in projects:
         if p.id not in with_checklist:
             add(p.id, p.assigned_engineer_id)

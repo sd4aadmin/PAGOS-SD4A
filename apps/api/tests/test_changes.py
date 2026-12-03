@@ -97,7 +97,7 @@ CLIENTE = SimpleNamespace(id="c1", email="cliente@example.com", name="Cliente")
 class EndpointsTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
-        patcher = mock.patch("api.v1.endpoints.changes.mailer.fire")
+        patcher = mock.patch("core.email.fire")
         self.fire = patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(app.dependency_overrides.clear)
@@ -116,7 +116,7 @@ class EndpointsTest(unittest.TestCase):
         self.assertEqual(r.status_code, 201, r.text)
         self.assertEqual(proyecto.total_value, Decimal("3500000"))
         self.assertTrue(r.json()["charged"])
-        self.assertEqual(self.fire.call_count, 1)  # se notificó al cliente
+        self.assertEqual(self.fire.call_count, 0)  # los cambios ya no envían correo
 
     def test_cambio_de_sd4a_no_modifica_el_valor_pero_notifica(self):
         proyecto = _proyecto()
@@ -128,7 +128,7 @@ class EndpointsTest(unittest.TestCase):
         self.assertEqual(proyecto.total_value, Decimal("1000000"))
         self.assertFalse(r.json()["charged"])
         self.assertEqual(Decimal(str(r.json()["amount"])), Decimal("0"))
-        self.assertEqual(self.fire.call_count, 1)
+        self.assertEqual(self.fire.call_count, 0)
 
     def test_ingeniero_y_cliente_no_pueden_registrar(self):
         for rol in ("ENGINEER", "CLIENT"):

@@ -245,9 +245,7 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
             projectId={project.id}
             projectCode={project.code}
             status={project.status}
-            engineerName={project.assigned_engineer_name}
             readOnly={!isAdmin}
-            userId={userId}
             onChanged={() => load(true)}
           />
         </div>

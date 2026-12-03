@@ -275,33 +275,6 @@ async def update_project(
     await db.commit()
     await db.refresh(project)
 
-    # Email al cliente con cualquier cambio
-    client_result = await db.execute(select(User).where(User.id == project.client_id))
-    client = client_result.scalar_one_or_none()
-    if client and changes:
-        new_status = canonical_status(project.status)
-        if "status" in changes and old_status != new_status:
-            mailer.fire(mailer.send_status_changed(
-                to=client.email,
-                client_name=client.name,
-                project_name=project.name,
-                project_code=project.code,
-                old_status=old_status,
-                new_status=new_status,
-                app_url=settings.APP_URL,
-                project_id=project.id,
-            ))
-        else:
-            mailer.fire(mailer.send_project_updated(
-                to=client.email,
-                client_name=client.name,
-                project_name=project.name,
-                project_code=project.code,
-                changes=changes,
-                app_url=settings.APP_URL,
-                project_id=project.id,
-            ))
-
     return await _build_out(project, db)
 
 

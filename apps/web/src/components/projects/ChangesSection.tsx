@@ -23,7 +23,7 @@ interface ProjectChange {
 /**
  * Solicitudes de cambio de un proyecto. Las registra el administrador o el ingeniero asignado
  * (eliminarlas, solo el administrador); el cliente
- * las ve y recibe un correo. Un cambio a cargo del cliente suma su valor al del proyecto;
+ * las ve en su proyecto. Un cambio a cargo del cliente suma su valor al del proyecto;
  * uno por error de SD4A queda registrado sin cobro.
  */
 export function ChangesSection({
@@ -268,7 +268,7 @@ function ChangeModal({
             </div>
           )}
 
-          <p className="text-xs text-muted-foreground">Al registrarlo, el cliente recibe un correo con el detalle.</p>
+          <p className="text-xs text-muted-foreground">El cliente lo verá en su proyecto. No se le envía correo.</p>
           {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
           <div className="flex gap-2 pt-1">
@@ -281,7 +281,7 @@ function ChangeModal({
               style={{ background: "linear-gradient(135deg,#0A7881,#68B2B7)" }}
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
-              Registrar y notificar
+              Registrar cambio
             </button>
           </div>
         </div>

@@ -172,7 +172,7 @@ export function CreateProjectModal({
             <p className="text-xs text-muted-foreground mt-1">
               {engineers.length === 0
                 ? "Aún no hay cuentas de ingeniero: créalas en Ingenieros para poder asignarlas."
-                : "Será el responsable por defecto de los ítems del avance."}
+                : "Responde por todo el avance del proyecto."}
             </p>
           </Field>
 

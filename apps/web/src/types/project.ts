@@ -51,8 +51,6 @@ export interface ChecklistItem {
   weight: string | number;
   sort_order: number;
   active: boolean;
-  responsible_id?: string | null;
-  responsible_name?: string | null;
   estimated_hours?: string | number | null;
   percent?: string | number;      // derivado en fases con subfases
   is_leaf?: boolean;
@@ -74,9 +72,4 @@ export interface ChecklistHistoryEntry {
   old_value: string | null;
   new_value: string | null;
   created_at: string;
-}
-
-export interface EngineerOption {
-  id: string;
-  name: string;
 }

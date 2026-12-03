@@ -14,8 +14,6 @@ from models.payment import Payment, PaymentStatus
 from models.deliverable import Deliverable
 from core.drive import upload_file, download_file, delete_file, create_project_folder
 from core.audit import log_action
-from core.config import settings
-import core.email as mailer
 
 router = APIRouter(prefix="/deliverables", tags=["deliverables"])
 
@@ -164,20 +162,6 @@ async def upload_deliverable(
                      metadata={"name": file.filename, "drive_id": drive_file["id"]})
     await db.commit()
     await db.refresh(deliverable)
-
-    # Email al cliente — fire & forget
-    client_result = await db.execute(select(User).where(User.id == proj.client_id))
-    client = client_result.scalar_one_or_none()
-    if client:
-        mailer.fire(mailer.send_deliverable_uploaded(
-            to=client.email,
-            client_name=client.name,
-            project_name=proj.name,
-            project_code=proj.code,
-            file_name=file.filename or "archivo",
-            app_url=settings.APP_URL,
-            project_id=project_id,
-        ))
 
     return deliverable
 

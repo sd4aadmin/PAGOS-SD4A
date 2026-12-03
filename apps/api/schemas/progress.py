@@ -31,7 +31,6 @@ class ProjectItemCreate(BaseModel):
 
 class ItemPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    responsible_id: str | None = None
     estimated_hours: Decimal | None = Field(default=None, ge=0, le=Decimal("9999.9"), max_digits=5, decimal_places=1)
     active: bool | None = None
     percent: int | None = Field(default=None, ge=0, le=100)
@@ -58,8 +57,6 @@ class ItemOut(BaseModel):
     weight: Decimal
     sort_order: int
     active: bool
-    responsible_id: str | None
-    responsible_name: str | None = None
     estimated_hours: Decimal | None
     percent: Decimal          # derivado en las fases con subfases activas
     is_leaf: bool

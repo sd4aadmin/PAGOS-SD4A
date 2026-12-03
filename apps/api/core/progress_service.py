@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.progress_calc import Node, compute
 from models.progress import ProgressTemplateItem, ProjectProgressItem, ProjectProgressHistory
 from models.project import Project
-from models.user import User, Role
 
 # (nombre, peso, hijos[(nombre, peso)]) — plantilla base 25 / 50 (30-40-30) / 20 / 5
 BASE_TEMPLATE = [
@@ -34,14 +33,6 @@ async def ensure_template_seeded(db: AsyncSession) -> None:
     await db.flush()
 
 
-async def project_engineer_id(db: AsyncSession, project_id: str) -> str | None:
-    """Cuenta del ingeniero del proyecto, solo si sigue siendo un ingeniero activo."""
-    return (await db.execute(
-        select(User.id).join(Project, Project.assigned_engineer_id == User.id)
-        .where(Project.id == project_id, User.role == Role.ENGINEER, User.is_active.is_(True))
-    )).scalar_one_or_none()
-
-
 async def copy_template_to_project(db: AsyncSession, project_id: str) -> int:
     """Copia los ítems activos de la plantilla al proyecto. Devuelve cuántos creó.
 
@@ -63,15 +54,12 @@ async def copy_template_to_project(db: AsyncSession, project_id: str) -> int:
 
     new_ids: dict[str, str] = {}
     created = 0
-    engineer_id = await project_engineer_id(db, project_id)
 
     def copy(t: ProgressTemplateItem, parent_new_id: str | None) -> None:
         nonlocal created
-        is_leaf = not any(c.parent_id == t.id for c in template)
         item = ProjectProgressItem(
             id=str(uuid.uuid4()), project_id=project_id, template_item_id=t.id, parent_id=parent_new_id,
             name=t.name, weight=t.weight, sort_order=t.sort_order, active=True, percent=0,
-            responsible_id=engineer_id if is_leaf else None,  # las fases con subfases no llevan responsable
         )
         db.add(item)
         new_ids[t.id] = item.id
