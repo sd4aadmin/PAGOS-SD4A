@@ -18,7 +18,7 @@ import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
 
 const COP = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", minimumFractionDigits: 0 });
 
-export function PaymentsSection({ project, role }: { project: Project; role: string }) {
+export function PaymentsSection({ project, role, onChanged }: { project: Project; role: string; onChanged?: () => void }) {
   const [payments, setPayments]       = useState<Payment[]>([]);
   const [loading, setLoading]         = useState(true);
   const [showCreate, setShowCreate]   = useState(false);
@@ -36,6 +36,9 @@ export function PaymentsSection({ project, role }: { project: Project; role: str
   }, [project.id]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Un pago cambia el estado del proyecto (p. ej. Terminado → Entregado): se avisa a la página para que lo refresque
+  const changed = useCallback(async () => { await load(); onChanged?.(); }, [load, onChanged]);
 
   const isAdmin  = role === "ADMIN";
   const isClient = role === "CLIENT";
@@ -121,20 +124,20 @@ export function PaymentsSection({ project, role }: { project: Project; role: str
         ) : (
           <div className="space-y-2">
             {payments.map((p) => (
-              <PaymentRow key={p.id} payment={p} isAdmin={isAdmin} onConfirmed={load} onEdit={() => setEditPayment(p)} onDeleted={load} />
+              <PaymentRow key={p.id} payment={p} isAdmin={isAdmin} onConfirmed={changed} onEdit={() => setEditPayment(p)} onDeleted={changed} />
             ))}
           </div>
         )}
       </div>
 
       {showCreate && (
-        <CreatePaymentModal project={project} totalPaid={totalPaid} onClose={() => setShowCreate(false)} onCreated={load} />
+        <CreatePaymentModal project={project} totalPaid={totalPaid} onClose={() => setShowCreate(false)} onCreated={changed} />
       )}
       {editPayment && (
-        <EditPaymentModal payment={editPayment} onClose={() => setEditPayment(null)} onSaved={load} />
+        <EditPaymentModal payment={editPayment} onClose={() => setEditPayment(null)} onSaved={changed} />
       )}
       {showSelfPay && (
-        <SelfPaymentModal project={project} totalPaid={totalPaid} onClose={() => setShowSelfPay(false)} onCreated={load} />
+        <SelfPaymentModal project={project} totalPaid={totalPaid} onClose={() => setShowSelfPay(false)} onCreated={changed} />
       )}
     </div>
 

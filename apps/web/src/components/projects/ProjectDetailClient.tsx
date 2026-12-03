@@ -408,7 +408,7 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
       <ChangesSection projectId={project.id} role={role} canRegister={isAdmin || isProjectEngineer} onChanged={() => load(true)} />
 
       {/* ── Pagos ── */}
-      {role !== "ENGINEER" && <PaymentsSection project={project} role={role} />}
+      {role !== "ENGINEER" && <PaymentsSection project={project} role={role} onChanged={() => load(true)} />}
 
       {/* ── Actividad ── */}
       {(role === "ADMIN" || role === "ENGINEER") && (
