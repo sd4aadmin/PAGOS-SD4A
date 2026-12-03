@@ -366,7 +366,7 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
             </button>
           )}
         </div>
-        <StatusPipeline current={project.status} fullyPaid={project.fully_paid} />
+        <StatusPipeline current={project.status} fullyPaid={project.fully_paid} advancePaid={isAdvancePaid(project)} />
         <p className="text-xs text-muted-foreground">{statusHint(project, advanceAmount)}</p>
       </div>
 
@@ -437,6 +437,12 @@ export function ProjectDetailClient({ projectId, role, userId }: { projectId: st
   );
 }
 
+/** El anticipo está pagado cuando lo confirmado cubre el porcentaje pactado (el pago total también lo cubre). */
+function isAdvancePaid(p: Project): boolean {
+  const paid = Number(p.amount_paid);
+  return p.fully_paid || (paid > 0 && paid * 100 >= Number(p.total_value) * p.advance_percent);
+}
+
 /* ── Texto de ayuda bajo el estado ── */
 function statusHint(p: Project, advanceAmount: number): string {
   const pending = Math.max(Number(p.total_value) - Number(p.amount_paid), 0);
@@ -446,7 +452,8 @@ function statusHint(p: Project, advanceAmount: number): string {
     case "IN_PROGRESS":
       return p.fully_paid
         ? "El valor total ya está pagado. Al marcar el proyecto como terminado pasa directo a «Entregado»."
-        : "Pasa a «Terminado» al completar el checklist (o marcándolo a mano). Ahí queda el saldo por pagar.";
+        : "Pasa a «Terminado» al completar el checklist (o marcándolo a mano). Ahí queda el saldo por pagar."
+          + (isAdvancePaid(p) ? "" : ` El anticipo (${COP.format(advanceAmount)}) aún no está pagado.`);
     case "FINISHED":
       return `Pasa a «Entregado» cuando se pague el saldo (${COP.format(pending)}). Mientras tanto las descargas están bloqueadas.`;
     case "DELIVERED":
@@ -455,8 +462,8 @@ function statusHint(p: Project, advanceAmount: number): string {
 }
 
 /* ── Pipeline visual ── */
-function StatusPipeline({ current, fullyPaid }: { current: ProjectStatus; fullyPaid: boolean }) {
-  // "Pago total" no es un estado: se enciende cuando los pagos cubren el valor (puede pasar antes de terminar)
+function StatusPipeline({ current, fullyPaid, advancePaid }: { current: ProjectStatus; fullyPaid: boolean; advancePaid: boolean }) {
+  // "Anticipo" y "Pago total" se encienden solo con pagos confirmados (el trabajo puede avanzar sin ellos)
   const steps = [
     { key: "PENDING_ADVANCE", label: "Anticipo" },
     { key: "IN_PROGRESS", label: "En curso" },
@@ -468,9 +475,10 @@ function StatusPipeline({ current, fullyPaid }: { current: ProjectStatus; fullyP
   return (
     <ol className="flex items-start gap-0 overflow-x-auto pb-2 -mx-1 px-1" aria-label="Etapas del proyecto">
       {steps.map((s, i) => {
-        const payment = s.key === "FULL_PAYMENT";
-        const done = payment ? fullyPaid : i < idx || current === "DELIVERED";
-        const active = !payment && i === idx && current !== "DELIVERED";
+        const advance = s.key === "PENDING_ADVANCE";
+        const payment = s.key === "FULL_PAYMENT" || advance; // pasos que dependen de la plata, no del estado
+        const done = advance ? advancePaid : s.key === "FULL_PAYMENT" ? fullyPaid : i < idx || current === "DELIVERED";
+        const active = i === idx && !done && current !== "DELIVERED";
         return (
           <li key={s.key} className="flex items-start gap-0 shrink-0" aria-current={active ? "step" : undefined}>
             <div className="flex flex-col items-center gap-1.5 min-w-[52px]">
