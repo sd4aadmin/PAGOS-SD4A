@@ -14,7 +14,7 @@ interface Summary {
   user_id: string; name: string; week_start: string; week_end: string;
   hours: string | number; capacity: string | number; pending_count: number; overdue_count: number;
   days: Day[]; projects: SummaryProject[]; upcoming: Upcoming[];
-  last_week: { start: string; end: string; items: { project_code: string; path: string }[]; changes: { project_code: string; description: string }[] };
+  last_week: { start: string; end: string; items: { project_code: string; project_name: string; path: string }[]; changes: { project_code: string; project_name: string; description: string }[] };
 }
 
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
@@ -169,10 +169,10 @@ export function WeeklySummary({ userId }: { userId?: string }) {
           </p>
           <ul className="mt-2 space-y-1 text-sm text-foreground">
             {last.items.map((i, n) => (
-              <li key={`i${n}`}><span className="font-mono text-xs text-muted-foreground mr-2">{i.project_code}</span>{i.path}</li>
+              <li key={`i${n}`} title={i.project_code}><span className="font-semibold mr-2">{i.project_name}</span><span className="text-muted-foreground">{i.path}</span></li>
             ))}
             {last.changes.map((c, n) => (
-              <li key={`c${n}`} className="line-clamp-2"><span className="font-mono text-xs text-muted-foreground mr-2">{c.project_code}</span>Cambio: {c.description}</li>
+              <li key={`c${n}`} title={c.project_code} className="line-clamp-2"><span className="font-semibold mr-2">{c.project_name}</span><span className="text-muted-foreground">Cambio: {c.description}</span></li>
             ))}
           </ul>
         </section>

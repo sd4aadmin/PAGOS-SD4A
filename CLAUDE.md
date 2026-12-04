@@ -160,6 +160,9 @@ Entregado force 100.
   capacity; manual hours on a holiday are still allowed. `GET /progress/workload/month?month=YYYY-MM` (admin)
   returns the per-person calendar (business days only) used by the «Mes» view (`MonthCalendar.tsx`). Both views
   show the plan of **pending** work, so finished items free their hours — it is not a history.
+- Export: `GET /progress/workload/download` (admin) builds the `.xlsx` in `core/workload_export.py` (openpyxl; four
+  sheets, no money; strings are never stored as formulas). Keep `/download` in the route so the web proxy passes the
+  binary through. Workload alerts carry project names, and overdue ones are listed per project.
 - Weekly summary (`core/weekly_summary.py`, `GET /progress/summary`): the engineer's home (`/dashboard`) and the
   admin's «Resumen» tab in Carga del equipo (`?user_id=` required for admin, read-only there). Engineers only
   get their own; no money fields. Current week plus what they ticked / change requests filed last week.

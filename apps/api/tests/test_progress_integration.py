@@ -1204,7 +1204,44 @@ class WeeklySummaryTest(PgCase):
         ultima = self._resumen().json()["last_week"]
         self.assertEqual(len(ultima["items"]), 2)
         self.assertEqual(ultima["items"][0]["project_code"], "SD4A-2026-200")
+        self.assertEqual(ultima["items"][0]["project_name"], "Proyecto p_w1")
+        self.assertEqual(ultima["changes"][0]["project_name"], "Proyecto p_w1")
         self.assertEqual([c["description"] for c in ultima["changes"]], ["Se agregó un piso"])
+
+
+class WorkloadExportTest(PgCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        admin = cls.login("admin@example.com")
+        cls.make_project("p_x1", "SD4A-2026-300")
+        cls.sql("UPDATE projects SET assigned_engineer_id = 'ing', start_date = '2020-01-01', "
+                "estimated_date = '2020-02-01' WHERE id = 'p_x1'")
+        cls.client.post("/api/v1/projects/p_x1/progress/activate", headers=admin)
+
+    def test_la_alerta_de_vencidos_trae_proyecto_ingeniero_y_atraso(self):
+        r = self.client.get("/api/v1/progress/workload", headers=self.login("admin@example.com"))
+        fila = next(o for o in r.json()["alerts"]["overdue_projects"] if o["project_code"] == "SD4A-2026-300")
+        self.assertEqual(fila["project_name"], "Proyecto p_x1")
+        self.assertEqual(fila["engineer"], "Engineer")
+        self.assertGreater(fila["days_late"], 1000)
+        self.assertEqual(fila["pending_count"], 6)
+
+    def test_el_excel_lo_baja_solo_el_administrador(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        for correo in ("ing@example.com", "cliente@example.com"):
+            self.assertEqual(self.client.get("/api/v1/progress/workload/download",
+                                             headers=self.login(correo)).status_code, 403)
+        r = self.client.get("/api/v1/progress/workload/download", headers=self.login("admin@example.com"))
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        self.assertIn(".xlsx", r.headers["content-disposition"])
+        libro = load_workbook(BytesIO(r.content))
+        self.assertEqual(libro.sheetnames, ["Proyectos", "Carga semanal", "Horas por proyecto", "Pendientes"])
+        pendientes = [f for f in libro["Pendientes"].iter_rows(min_row=2, values_only=True) if f[1] == "SD4A-2026-300"]
+        self.assertEqual(len(pendientes), 6)
+        proyecto = next(f for f in libro["Proyectos"].iter_rows(min_row=2, values_only=True) if f[1] == "SD4A-2026-300")
+        self.assertEqual(proyecto[2:5], ("Client", "Engineer", "En curso"))
 
 
 if __name__ == "__main__":

@@ -122,6 +122,24 @@ class ManualTest(unittest.TestCase):
 
 
 class AlertasTest(unittest.TestCase):
+    def test_los_vencidos_se_listan_del_mas_atrasado_al_menos(self):
+        res = _calc([
+            _p("a", start=date(2026, 11, 2), end=date(2026, 11, 30), pending={"ing": 2}),
+            _p("b", start=date(2026, 11, 2), end=date(2026, 11, 20), pending={None: 1}),
+            _p("alDia"),
+            _p("anticipo", status="PENDING_ADVANCE", end=date(2026, 11, 20)),
+        ])
+        self.assertEqual(
+            [(o.project_name, o.owners, o.days_late, o.pending_count) for o in res.alerts.overdue_projects],
+            [("Proyecto b", (), 12, 1), ("Proyecto a", ("ing",), 2, 2)])
+        self.assertEqual(res.alerts.overdue_count, 3)
+
+    def test_las_alertas_traen_el_nombre_del_proyecto(self):
+        res = _calc([_p(end=None, pending={None: 2})])
+        self.assertEqual(res.alerts.unassigned_projects[0].project_name, _p().name)
+        atrasado = _p(start=date(2026, 11, 1), end=date(2026, 12, 31), progress=0)
+        self.assertEqual(_calc([atrasado]).alerts.behind_schedule[0].project_name, atrasado.name)
+
     def test_faltantes_solo_en_curso(self):
         res = _calc([_p(end=None, pending={None: 2})])
         self.assertEqual([(a.project_code, a.missing) for a in res.alerts.unassigned_projects],

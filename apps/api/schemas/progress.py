@@ -150,19 +150,30 @@ class EngineerLoadOut(BaseModel):
 
 class UnassignedOut(BaseModel):
     project_code: str
+    project_name: str
     missing: list[str]
 
 
 class BehindOut(BaseModel):
     project_code: str
+    project_name: str
     progress: int
     expected: int
+
+
+class OverdueOut(BaseModel):
+    project_code: str
+    project_name: str
+    engineer: str | None
+    days_late: int
+    pending_count: int
 
 
 class AlertsOut(BaseModel):
     unassigned_projects: list[UnassignedOut]
     overdue_count: int
     behind_schedule: list[BehindOut]
+    overdue_projects: list[OverdueOut]
 
 
 class ProjectRefOut(BaseModel):
@@ -250,11 +261,13 @@ class UpcomingOut(BaseModel):
 
 class DoneItemOut(BaseModel):
     project_code: str
+    project_name: str
     path: str
 
 
 class DoneChangeOut(BaseModel):
     project_code: str
+    project_name: str
     description: str
 
 

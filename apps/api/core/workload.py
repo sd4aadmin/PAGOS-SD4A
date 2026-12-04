@@ -82,14 +82,25 @@ class EngineerLoad:
 @dataclass(frozen=True)
 class UnassignedProject:
     project_code: str
+    project_name: str
     missing: tuple[str, ...]            # subconjunto de ("responsable", "fecha")
 
 
 @dataclass(frozen=True)
 class BehindProject:
     project_code: str
+    project_name: str
     progress: int
     expected: int                       # % de tiempo transcurrido
+
+
+@dataclass(frozen=True)
+class OverdueProject:
+    project_code: str
+    project_name: str
+    owners: tuple[str, ...]             # ingenieros con algo sin marcar (vacío = sin asignar)
+    days_late: int                      # días calendario desde la entrega
+    pending_count: int
 
 
 @dataclass(frozen=True)
@@ -97,6 +108,7 @@ class Alerts:
     unassigned_projects: list = field(default_factory=list)
     overdue_count: int = 0
     behind_schedule: list = field(default_factory=list)
+    overdue_projects: list = field(default_factory=list)  # la más atrasada primero
 
 
 @dataclass(frozen=True)
@@ -175,7 +187,7 @@ def _week(user_id: str, projects: list, monday: date, capacity: Decimal, today: 
     return WeekLoad(monday, week_total, level(week_total, available), totals, rows)
 
 
-def _expected_percent(project: WorkProject, today: date) -> Decimal | None:
+def expected_percent(project: WorkProject, today: date) -> Decimal | None:
     if project.start is None or project.end is None or project.end <= project.start:
         return None
     total = (project.end - project.start).days
@@ -202,7 +214,7 @@ def compute_workload(projects: list, capacities: dict, today: date, overrides: d
         ))
 
     # ── Alertas: solo proyectos En curso ──
-    unassigned, behind, overdue_count = [], [], 0
+    unassigned, behind, overdue, overdue_count = [], [], [], 0
     for p in projects:
         if p.status != ACTIVE_STATUS:
             continue
@@ -213,11 +225,15 @@ def compute_workload(projects: list, capacities: dict, today: date, overrides: d
             if p.end is None:
                 missing.append("fecha")
             if missing:
-                unassigned.append(UnassignedProject(p.code, tuple(missing)))
+                unassigned.append(UnassignedProject(p.code, p.name, tuple(missing)))
             if p.end is not None and p.end < today:
-                overdue_count += sum(p.pending.values())
-        expected = _expected_percent(p, today)
+                items = sum(p.pending.values())
+                overdue_count += items
+                owners = tuple(u for u in p.pending if u is not None)
+                overdue.append(OverdueProject(p.code, p.name, owners, (today - p.end).days, items))
+        expected = expected_percent(p, today)
         if expected is not None and expected - p.progress > BEHIND_THRESHOLD:
-            behind.append(BehindProject(p.code, p.progress, int(expected)))
+            behind.append(BehindProject(p.code, p.name, p.progress, int(expected)))
 
-    return WorkloadResult(engineers=engineers, alerts=Alerts(unassigned, overdue_count, behind))
+    overdue.sort(key=lambda o: (-o.days_late, o.project_code))
+    return WorkloadResult(engineers=engineers, alerts=Alerts(unassigned, overdue_count, behind, overdue))

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Clock, Loader2, Users } from "lucide-react";
+import { AlertTriangle, Clock, Download, Loader2, Users } from "lucide-react";
 import { proxyFetch } from "@/lib/proxy-fetch";
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "@/lib/errors";
 import { MonthCalendar } from "@/components/progress/MonthCalendar";
@@ -20,9 +20,10 @@ interface Workload {
   engineers: Engineer[];
   projects: ProjectRef[];
   alerts: {
-    unassigned_projects: { project_code: string; missing: string[] }[];
+    unassigned_projects: { project_code: string; project_name: string; missing: string[] }[];
     overdue_count: number;
-    behind_schedule: { project_code: string; progress: number; expected: number }[];
+    overdue_projects: { project_code: string; project_name: string; engineer: string | null; days_late: number; pending_count: number }[];
+    behind_schedule: { project_code: string; project_name: string; progress: number; expected: number }[];
   };
 }
 
@@ -63,14 +64,17 @@ export function WorkloadBoard() {
 
   return (
     <div className="p-4 md:p-8 space-y-6 max-w-6xl mx-auto">
-      <div>
-        <h1 className="text-2xl font-black text-foreground flex items-center gap-2">
-          <Users className="w-6 h-6" style={{ color: "#0A7881" }} aria-hidden="true" /> Carga del equipo
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          La jornada de cada ingeniero se reparte sola entre sus proyectos, de la fecha de inicio a la de entrega.
-          Abre una semana para ajustar horas a mano.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-black text-foreground flex items-center gap-2">
+            <Users className="w-6 h-6" style={{ color: "#0A7881" }} aria-hidden="true" /> Carga del equipo
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            La jornada de cada ingeniero se reparte sola entre sus proyectos, de la fecha de inicio a la de entrega.
+            Abre una semana para ajustar horas a mano.
+          </p>
+        </div>
+        <DownloadExcel />
       </div>
 
       <div role="group" aria-label="Vista" className="inline-flex bg-muted rounded-full p-0.5">
@@ -132,6 +136,43 @@ export function WorkloadBoard() {
   );
 }
 
+/** Baja el Excel de la carga (lo mismo que se ve aquí, sin valores ni pagos). */
+function DownloadExcel() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function download() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await proxyFetch("/progress/workload/download");
+      if (!res.ok) { setError(await apiErrorMessage(res, "No se pudo generar el Excel.")); return; }
+      const name = res.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "carga-equipo-sd4a.xlsx";
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError(NETWORK_ERROR_MESSAGE);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start sm:items-end gap-1">
+      <button type="button" onClick={download} disabled={busy}
+        className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white bg-[#0A7881] hover:bg-[#086068] disabled:opacity-60">
+        {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Download className="w-4 h-4" aria-hidden="true" />}
+        {busy ? "Generando…" : "Descargar Excel"}
+      </button>
+      {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+    </div>
+  );
+}
+
 function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
   const none = alerts.unassigned_projects.length === 0 && alerts.overdue_count === 0 && alerts.behind_schedule.length === 0;
   if (none) {
@@ -146,11 +187,11 @@ function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
         {alerts.unassigned_projects.length === 0 ? (
           <p className="text-xs text-muted-foreground mt-2">Ninguno.</p>
         ) : (
-          <ul className="mt-2 space-y-1.5 text-sm">
+          <ul className="mt-2 space-y-2 text-sm">
             {alerts.unassigned_projects.map((p) => (
-              <li key={p.project_code}>
-                <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted mr-1.5">{p.project_code}</span>
-                <span className="text-muted-foreground">falta: {p.missing.map((m) => (m === "fecha" ? "fecha de entrega" : "ingeniero")).join(", ")}</span>
+              <li key={p.project_code} title={p.project_code}>
+                <span className="block font-semibold text-foreground">{p.project_name}</span>
+                <span className="block text-xs text-muted-foreground">falta: {p.missing.map((m) => (m === "fecha" ? "fecha de entrega" : "ingeniero")).join(", ")}</span>
               </li>
             ))}
           </ul>
@@ -163,6 +204,20 @@ function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
         </h2>
         <p className="mt-2 text-2xl font-black text-foreground tabular-nums">{alerts.overdue_count}</p>
         <p className="text-xs text-muted-foreground">Etapas sin marcar en proyectos cuya entrega ya pasó.</p>
+        {alerts.overdue_projects.length > 0 && (
+          <ul className="mt-3 space-y-2 text-sm border-t border-border pt-3">
+            {alerts.overdue_projects.map((p) => (
+              <li key={p.project_code} title={p.project_code}>
+                <span className="block font-semibold text-foreground">{p.project_name}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {p.engineer ?? "Sin ingeniero"} ·{" "}
+                  <span className="font-semibold text-red-600 dark:text-red-400">{p.days_late} {p.days_late === 1 ? "día" : "días"} de atraso</span>
+                  {" "}· {p.pending_count} {p.pending_count === 1 ? "etapa" : "etapas"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section aria-label="Avance atrasado" className="bg-card border border-border rounded-2xl p-4">
@@ -172,11 +227,11 @@ function Alerts({ alerts }: { alerts: Workload["alerts"] }) {
         {alerts.behind_schedule.length === 0 ? (
           <p className="text-xs text-muted-foreground mt-2">Ninguno.</p>
         ) : (
-          <ul className="mt-2 space-y-1.5 text-sm">
+          <ul className="mt-2 space-y-2 text-sm">
             {alerts.behind_schedule.map((p) => (
-              <li key={p.project_code}>
-                <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted mr-1.5">{p.project_code}</span>
-                <span className="text-muted-foreground">avance {p.progress} % · esperado {p.expected} %</span>
+              <li key={p.project_code} title={p.project_code}>
+                <span className="block font-semibold text-foreground">{p.project_name}</span>
+                <span className="block text-xs text-muted-foreground">avance {p.progress} % · esperado {p.expected} %</span>
               </li>
             ))}
           </ul>

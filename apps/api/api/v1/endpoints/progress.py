@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +24,7 @@ from schemas.progress import (
     WeekLoadOut, EngineerLoadOut, UnassignedOut, BehindOut, AlertsOut, WorkloadOut,
     CellOut, ProjectRowOut, DayTotalOut, ProjectRefOut, OverrideUpdate, MonthOut, MonthDayOut, MonthCellOut,
     MonthEngineerOut, MonthProjectOut, SummaryOut, SummaryDayOut, SummaryItemOut, SummaryProjectOut, UpcomingOut,
-    DoneItemOut, DoneChangeOut, LastWeekOut,
+    DoneItemOut, DoneChangeOut, LastWeekOut, OverdueOut,
 )
 from core.progress_calc import Node, compute, is_leaf
 from core.progress_service import copy_template_to_project, recalc_project, log_change
@@ -37,6 +37,7 @@ from core.progress_calc import display_progress
 from core.workload import WorkProject, compute_workload, week_start, month_week_starts, business_days, DEFAULT_CAPACITY
 from core.holidays import colombian_holidays
 from core.weekly_summary import build_summary
+from core.workload_export import ExportProject, build_workbook
 
 router = APIRouter(tags=["progress"])
 
@@ -517,13 +518,52 @@ async def team_workload(weeks: int = 6, db: AsyncSession = Depends(get_db), _: U
             for e in result.engineers
         ],
         alerts=AlertsOut(
-            unassigned_projects=[UnassignedOut(project_code=a.project_code, missing=list(a.missing))
+            unassigned_projects=[UnassignedOut(project_code=a.project_code, project_name=a.project_name, missing=list(a.missing))
                                  for a in result.alerts.unassigned_projects],
             overdue_count=result.alerts.overdue_count,
-            behind_schedule=[BehindOut(project_code=b.project_code, progress=b.progress, expected=b.expected)
+            behind_schedule=[BehindOut(project_code=b.project_code, project_name=b.project_name, progress=b.progress,
+                                       expected=b.expected)
                              for b in result.alerts.behind_schedule],
+            overdue_projects=[OverdueOut(project_code=o.project_code, project_name=o.project_name,
+                                         engineer=", ".join(names.get(u, u) for u in o.owners) or None,
+                                         days_late=o.days_late, pending_count=o.pending_count)
+                              for o in result.alerts.overdue_projects],
         ),
         projects=[ProjectRefOut(project_id=p.project_id, code=p.code, name=p.name) for p in work],
+    )
+
+
+@router.get("/progress/workload/download")
+async def download_workload(db: AsyncSession = Depends(get_db), _: User = ADMIN):
+    """Excel con lo mismo que muestra Carga del equipo (6 semanas). Sin valores ni pagos."""
+    today = _bogota_today()
+    first = week_start(today)
+    until = first + timedelta(weeks=6)
+    engineers, caps, work, overrides = await _workload_inputs(db, first, until)
+    result = compute_workload(work, caps, today, overrides, 6, holidays=_holidays(first, until))
+    names = {e.id: e.name for e in engineers}
+
+    stages: dict[str, list[str]] = {}
+    for item, project, path in await _live_leaf_rows(db):
+        stages.setdefault(project.id, [])
+        if item.percent < 100:
+            stages[project.id].append(path)
+    with_checklist = set((await db.execute(select(ProjectProgressItem.project_id))).scalars().all())
+    clients = dict((await db.execute(select(User.id, User.name).where(User.role == Role.CLIENT))).all())
+    projects = {p.id: p for p in await _live_projects(db)}
+    rows = []
+    for w in work:
+        p = projects[w.project_id]
+        rows.append(ExportProject(
+            project_id=w.project_id, code=w.code, name=w.name, client=clients.get(p.client_id, ""),
+            engineer_id=p.assigned_engineer_id if p.assigned_engineer_id in names else None,
+            status=w.status, start=w.start, end=w.end, progress=w.progress,
+            stages=stages.get(w.project_id, []) if w.project_id in with_checklist else None,
+        ))
+    return Response(
+        content=build_workbook(today, rows, result, names),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="carga-equipo-sd4a-{today.isoformat()}.xlsx"'},
     )
 
 
@@ -595,7 +635,7 @@ async def _last_week(db: AsyncSession, user_id: str, monday: date) -> LastWeekOu
     # las marcas de tiempo son UTC sin zona; la semana va en hora de Bogotá (UTC-5)
     since, until = (datetime(d.year, d.month, d.day, 5) for d in (start, monday))
     rows = (await db.execute(
-        select(ProjectProgressHistory.item_id, ProjectProgressItem, Project.code)
+        select(ProjectProgressHistory.item_id, ProjectProgressItem, Project.code, Project.name)
         .join(ProjectProgressItem, ProjectProgressItem.id == ProjectProgressHistory.item_id)
         .join(Project, Project.id == ProjectProgressHistory.project_id)
         .where(ProjectProgressHistory.user_id == user_id, ProjectProgressHistory.field == "percent",
@@ -604,23 +644,23 @@ async def _last_week(db: AsyncSession, user_id: str, monday: date) -> LastWeekOu
                ProjectProgressHistory.created_at >= since, ProjectProgressHistory.created_at < until)
         .order_by(Project.code, ProjectProgressHistory.created_at)
     )).all()
-    parents = {i.parent_id for _, i, _ in rows if i.parent_id}
+    parents = {i.parent_id for _, i, _, _ in rows if i.parent_id}
     names = dict((await db.execute(
         select(ProjectProgressItem.id, ProjectProgressItem.name).where(ProjectProgressItem.id.in_(parents))
     )).all()) if parents else {}
     done: dict[str, DoneItemOut] = {}
-    for item_id, item, code in rows:
+    for item_id, item, code, project_name in rows:
         path = f"{names[item.parent_id]} › {item.name}" if item.parent_id in names else item.name
-        done[item_id] = DoneItemOut(project_code=code, path=path)
+        done[item_id] = DoneItemOut(project_code=code, project_name=project_name, path=path)
     changes = (await db.execute(
-        select(Project.code, ProjectChange.description)
+        select(Project.code, Project.name, ProjectChange.description)
         .join(Project, Project.id == ProjectChange.project_id)
         .where(ProjectChange.created_by == user_id, Project.assigned_engineer_id == user_id,
                ProjectChange.created_at >= since, ProjectChange.created_at < until)
         .order_by(ProjectChange.created_at)
     )).all()
     return LastWeekOut(start=start, end=monday - timedelta(days=1), items=list(done.values()),
-                       changes=[DoneChangeOut(project_code=c, description=d) for c, d in changes])
+                       changes=[DoneChangeOut(project_code=c, project_name=n, description=d) for c, n, d in changes])
 
 
 @router.get("/progress/summary", response_model=SummaryOut)
